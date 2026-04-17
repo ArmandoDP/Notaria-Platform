@@ -1,0 +1,37 @@
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from contextlib import asynccontextmanager
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+from routers import docs, twilio_wa
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("🏛️  Notaría N3 API — iniciando...")
+    yield
+
+app = FastAPI(
+    title="Notaría Pública No. 3 — API",
+    version="2.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        os.getenv("FRONTEND_URL", ""),
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(docs.router,     prefix="/api/docs",    tags=["Documentos"])
+app.include_router(twilio_wa.router, prefix="/api/twilio", tags=["Twilio WA"])
+
+@app.get("/health")
+async def health():
+    return {"status": "ok", "sistema": "Notaría N3"}
