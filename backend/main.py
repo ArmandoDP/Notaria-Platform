@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
-from routers import docs, twilio_wa, tickets
+from routers import docs, twilio_wa, tickets, usuarios
 import os
 from dotenv import load_dotenv
 
@@ -34,6 +34,7 @@ app.add_middleware(
 app.include_router(docs.router,     prefix="/api/docs",    tags=["Documentos"])
 app.include_router(twilio_wa.router, prefix="/api/twilio", tags=["Twilio WA"])
 app.include_router(tickets.router,  prefix="/api/tickets", tags=["Tickets"])
+app.include_router(usuarios.router,  prefix="/api/usuarios", tags=["Usuarios"])
 
 @app.get("/health")
 async def health():
