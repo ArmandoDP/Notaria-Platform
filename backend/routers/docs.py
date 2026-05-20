@@ -1,5 +1,9 @@
-from typing import Optional
+import zipfile
+import io
 
+
+from typing import Optional
+from fastapi.responses import StreamingResponse
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 from services.azure_storage import upload_to_blob
 from services.azure_ocr import process_document_ocr
@@ -156,4 +160,95 @@ async def upload_publico(
         doc_tipo_id=doc_tipo_id,
         archivo=archivo,
         parte_id=parte_id,
+    )
+
+@router.get("/descargar-expediente/{ticket_id}")
+async def descargar_expediente(ticket_id: str):
+    db = get_db()
+
+    # Traer ticket con documentos
+    ticket = db.table("tickets").select(
+        "numero, tramites_config(nombre, requiere_partes)"
+    ).eq("id", ticket_id).single().execute()
+
+    if not ticket.data:
+        raise HTTPException(404, "Ticket no encontrado")
+
+    documentos = db.table("documentos").select(
+        "id, estado, archivo_url, doc_tipos_config(nombre, obligatorio, para_rol)"
+    ).eq("ticket_id", ticket_id).execute()
+
+    if not documentos.data:
+        raise HTTPException(404, "Sin documentos")
+
+    docs = documentos.data
+
+    # Verificar que todos los obligatorios estén subidos
+    obligatorios_pendientes = [
+        d for d in docs
+        if d.get("doc_tipos_config", {}).get("obligatorio") and
+        d.get("estado") in ("pendiente", "rechazado") and
+        not d.get("archivo_url")
+    ]
+
+    if obligatorios_pendientes:
+        nombres = [d["doc_tipos_config"]["nombre"] for d in obligatorios_pendientes]
+        raise HTTPException(
+            status_code=400,
+            detail=f"Faltan documentos obligatorios: {', '.join(nombres)}"
+        )
+
+    # Filtrar solo docs con archivo subido
+    docs_con_archivo = [d for d in docs if d.get("archivo_url")]
+
+    if not docs_con_archivo:
+        raise HTTPException(400, "No hay documentos subidos")
+
+    # Obtener partes config para nombres de carpetas
+    requiere_partes = ticket.data.get("tramites_config", {}).get("requiere_partes") or []
+    rol_a_nombre: dict = {}
+    for p in requiere_partes:
+        rol_a_nombre[p["rol"]] = p["rol"].replace("_", " ").title()
+
+    numero_ticket = ticket.data["numero"]
+
+    # Generar ZIP en memoria
+    zip_buffer = io.BytesIO()
+
+    from services.azure_storage import download_blob_bytes
+
+    with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+        for doc in docs_con_archivo:
+            config   = doc.get("doc_tipos_config") or {}
+            para_rol = config.get("para_rol", "operacion")
+            nombre   = config.get("nombre", "documento")
+
+            # Nombre de carpeta
+            if para_rol and para_rol not in ("operacion", "inmueble"):
+                carpeta = rol_a_nombre.get(para_rol, para_rol.replace("_", " ").title())
+            else:
+                carpeta = "Documentos de la operación"
+
+            # Extensión del archivo desde la URL
+            blob_url = doc["archivo_url"]
+            ext      = blob_url.split(".")[-1].split("?")[0] if "." in blob_url else "pdf"
+            nombre_archivo = f"{nombre}.{ext}"
+
+            # Descargar bytes del blob
+            try:
+                contenido = await download_blob_bytes(blob_url)
+                ruta_zip  = f"{numero_ticket}/{carpeta}/{nombre_archivo}"
+                zf.writestr(ruta_zip, contenido)
+            except Exception as e:
+                print(f">>> Error descargando {blob_url}: {e}")
+                continue
+
+    zip_buffer.seek(0)
+
+    return StreamingResponse(
+        zip_buffer,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f"attachment; filename={numero_ticket}.zip"
+        }
     )

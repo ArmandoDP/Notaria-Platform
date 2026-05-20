@@ -292,7 +292,7 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
             conversaciones[telefono] = {"paso": "cancelacion_nombre", "tramite": "Cancelación de hipoteca"}
             return (
                 "Perfecto. Para iniciar tu solicitud de *Cancelación de hipoteca* "
-                "necesitamos algunos datos.\n\n¿Cuál es tu nombre?"
+                "necesitamos algunos datos.\n\n¿Cuál es tu nombre completo?"
             )
 
         elif msg in OPCIONES_TRAMITE:
@@ -300,7 +300,7 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
             conversaciones[telefono] = {"paso": "nombre", "tramite": tramite}
             return (
                 f"Perfecto. Para iniciar tu solicitud de *{tramite}* "
-                f"necesitamos algunos datos.\n\n¿Cuál es tu nombre?"
+                f"necesitamos algunos datos.\n\n¿Cuál es tu nombre completo?"
             )
 
         elif msg == "6":
@@ -325,12 +325,12 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
 
     # ── FLUJO TRÁMITES 2-5 ──
     elif paso == "nombre":
-        conversaciones[telefono] = {**estado, "paso": "apellido", "nombre": msg}
-        return f"Gracias {msg} 😊\n¿Cuál es tu apellido?"
+        conversaciones[telefono] = {**estado, "paso": "telefono", "nombre": msg}
+        return f"Gracias {msg.split()[0]} 😊\n¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
 
-    elif paso == "apellido":
-        conversaciones[telefono] = {**estado, "paso": "telefono", "apellido": msg}
-        return "¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
+    # elif paso == "apellido":
+    #     conversaciones[telefono] = {**estado, "paso": "telefono", "apellido": msg}
+    #     return "¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
 
     elif paso == "telefono":
         conversaciones[telefono] = {**estado, "paso": "correo", "telefono_contacto": msg}
@@ -339,7 +339,7 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
     elif paso == "correo":
         datos           = {**estado, "correo": msg}
         conversaciones[telefono] = {"paso": "fin"}
-        nombre_completo = f"{datos.get('nombre', '')} {datos.get('apellido', '')}".strip()
+        nombre_completo = datos.get("nombre", "").strip()
         tramite         = datos.get("tramite", "")
 
         try:
@@ -371,16 +371,16 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
         return (
             "Entendido, gracias por compartirlo. Un asesor especializado te contactará "
             "para orientarte sobre el proceso y los requisitos exactos.\n\n"
-            "Para registrar tu solicitud, ¿cuál es tu nombre?"
+            "Para registrar tu solicitud, ¿cuál es tu nombre completo?"
         )
 
     elif paso == "nombre_otro":
-        conversaciones[telefono] = {**estado, "paso": "apellido_otro", "nombre": msg}
-        return f"Gracias {msg} 😊\n¿Cuál es tu apellido?"
+        conversaciones[telefono] = {**estado, "paso": "telefono_otro", "nombre": msg}
+        return f"Gracias {msg.split()[0]} 😊\n¿A qué teléfono podemos contactarte? Incluye LADA\nEj: 461 123 4567"
 
-    elif paso == "apellido_otro":
-        conversaciones[telefono] = {**estado, "paso": "telefono_otro", "apellido": msg}
-        return "¿A qué teléfono podemos contactarte? Incluye LADA\nEj: 461 123 4567"
+    # elif paso == "apellido_otro":
+    #     conversaciones[telefono] = {**estado, "paso": "telefono_otro", "apellido": msg}
+    #     return "¿A qué teléfono podemos contactarte? Incluye LADA\nEj: 461 123 4567"
 
     elif paso == "telefono_otro":
         conversaciones[telefono] = {**estado, "paso": "correo_otro", "telefono_contacto": msg}
@@ -389,7 +389,7 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
     elif paso == "correo_otro":
         datos           = {**estado, "correo": msg}
         conversaciones[telefono] = {"paso": "fin"}
-        nombre_completo = f"{datos.get('nombre', '')} {datos.get('apellido', '')}".strip()
+        nombre_completo = datos.get("nombre", "").strip()
 
         try:
             await _crear_ticket_desde_bot(
@@ -417,12 +417,12 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
 
     # ── FLUJO CANCELACIÓN DE HIPOTECA ──
     elif paso == "cancelacion_nombre":
-        conversaciones[telefono] = {**estado, "paso": "cancelacion_apellido", "nombre": msg}
-        return f"Gracias {msg} 😊\n¿Cuál es tu apellido?"
+        conversaciones[telefono] = {**estado, "paso": "cancelacion_telefono", "nombre": msg}
+        return f"Gracias {msg.split()[0]} 😊\n¿A qué teléfono podemos contactarte? Incluye LADA\nEj: 461 123 4567"
 
-    elif paso == "cancelacion_apellido":
-        conversaciones[telefono] = {**estado, "paso": "cancelacion_telefono", "apellido": msg}
-        return "¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
+    # elif paso == "cancelacion_apellido":
+    #     conversaciones[telefono] = {**estado, "paso": "cancelacion_telefono", "apellido": msg}
+    #     return "¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
 
     elif paso == "cancelacion_telefono":
         conversaciones[telefono] = {**estado, "paso": "cancelacion_correo", "telefono_contacto": msg}
@@ -430,7 +430,7 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
 
     elif paso == "cancelacion_correo":
         datos           = {**estado, "correo": msg}
-        nombre_completo = f"{datos.get('nombre', '')} {datos.get('apellido', '')}".strip()
+        nombre_completo = datos.get("nombre", "").strip()
 
         # Crear ticket primero
         ticket_data = None
