@@ -1,3 +1,5 @@
+from typing import Optional
+
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 from services.azure_storage import upload_to_blob
 from services.azure_ocr import process_document_ocr
@@ -129,3 +131,29 @@ async def validar_documento(doc_id: str, usuario_id: str):
     if not result.data:
         raise HTTPException(404, "Documento no encontrado")
     return result.data[0]
+
+@router.post("/upload-publico")
+async def upload_publico(
+    ticket_id:    str = Form(...),
+    doc_tipo_id:  str = Form(...),
+    archivo:      UploadFile = File(...),
+    upload_token: str = Form(...),
+    parte_id:     Optional[str] = Form(None),
+):
+    db = get_db()
+
+    # Verificar token
+    ticket_result = db.table("tickets").select("id, upload_token_activo").eq(
+        "id", ticket_id
+    ).eq("upload_token", upload_token).eq("upload_token_activo", True).single().execute()
+
+    if not ticket_result.data:
+        raise HTTPException(status_code=403, detail="Token inválido o expirado")
+
+    # Reusar la lógica existente de upload
+    return await subir_documento(
+        ticket_id=ticket_id,
+        doc_tipo_id=doc_tipo_id,
+        archivo=archivo,
+        parte_id=parte_id,
+    )

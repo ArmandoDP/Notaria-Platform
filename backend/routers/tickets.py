@@ -49,17 +49,23 @@ async def crear_ticket(payload: TicketCreate):
 
     sla_vence = datetime.utcnow() + timedelta(days=tramite.data["sla_dias_total"])
 
+    # Canales que nacen como "asignado" (creados desde CRM)
+    canales_crm = ["front_desk", "telefono", "mail", "whatsapp_vip"]
+    estado_inicial = "asignado" if payload.canal in canales_crm else "nuevo"
+
     # Crear ticket
     ticket_result = db.table("tickets").insert({
         "numero":            generar_numero(),
         "tramite_id":        payload.tramite_id,
-        "estado":            "nuevo",
+        "estado":            estado_inicial,  # ← aquí
         "canal":             payload.canal,
         "area_id":           payload.area_id,
         "areas_adicionales": payload.areas_adicionales,
         "sla_vence_at":      sla_vence.isoformat(),
     }).execute()
 
+    print(f">>> Canal recibido: {payload.canal}, Estado inicial: {estado_inicial}")
+    
     if not ticket_result.data:
         raise HTTPException(status_code=500, detail="Error al crear el ticket")
 
@@ -137,5 +143,60 @@ async def crear_ticket(payload: TicketCreate):
             }).execute()
         except Exception as e:
             print(f"WA error: {e}")
+        # Notificar al area_lead del área
+    try:
+        from services.email_service import send_nuevo_ticket
+
+        # Buscar area_lead del área
+        usuarios_area = db.table("usuarios_sistema").select(
+            "nombre, email"
+        ).eq("area_id", payload.area_id).eq("rol", "area_lead").limit(1).execute()
+
+        # Buscar area_lead de Recepción también
+        recepcion = db.table("areas").select("id").eq("nombre", "Recepción").single().execute()
+        usuarios_recepcion = []
+        if recepcion.data:
+            usuarios_recepcion = db.table("usuarios_sistema").select(
+                "nombre, email"
+            ).eq("area_id", recepcion.data["id"]).eq("rol", "area_lead").limit(1).execute().data or []
+
+        # Obtener datos del área y trámite
+        area_data   = db.table("areas").select("nombre").eq("id", payload.area_id).single().execute()
+        primer_parte = next((p for p in payload.partes if p.nombre_completo), None)
+        cliente_nombre = primer_parte.nombre_completo if primer_parte else "Cliente"
+
+        destinatarios = []
+        if usuarios_area.data:
+            destinatarios.extend(usuarios_area.data)
+        for u in usuarios_recepcion:
+            if u not in destinatarios:
+                destinatarios.append(u)
+
+        for usuario in destinatarios:
+            await send_nuevo_ticket(
+                # destinatario_email=usuario["email"],
+                destinatario_email="armando@mark-rev.net",
+                destinatario_nombre=usuario["nombre"],
+                ticket_numero=ticket["numero"],
+                tramite_nombre=tramite.data["nombre"],
+                area_nombre=area_data.data["nombre"] if area_data.data else "",
+                cliente_nombre=cliente_nombre,
+                canal=payload.canal,
+                ticket_id=ticket["id"],
+            )
+
+            # Buscar usuario_id por email
+            usuario_result = db.table("usuarios_sistema").select("id").eq("email", usuario["email"]).single().execute()
+            if usuario_result.data:
+                db.table("notificaciones").insert({
+                    "usuario_id":  usuario_result.data["id"],
+                    "tipo":        "nuevo_ticket",
+                    "titulo":      f"Nueva solicitud — {ticket['numero']}",
+                    "descripcion": f"{tramite.data['nombre']} · {cliente_nombre}",
+                    "ticket_id":   ticket["id"],
+                }).execute()
+
+    except Exception as e:
+        print(f">>> Error enviando notificaciones: {e}")
 
     return ticket

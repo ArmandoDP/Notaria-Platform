@@ -4,11 +4,10 @@ from fastapi.responses import Response
 from services.twilio_service import send_wa_recordatorio
 from services.supabase_client import get_db
 from typing import Optional
+import os
 
 router = APIRouter()
-
-# Estado de conversaciones en memoria
-conversaciones = {}
+conversaciones: dict = {}
 
 class RecordatorioRequest(BaseModel):
     ticket_id:             str
@@ -17,195 +16,762 @@ class RecordatorioRequest(BaseModel):
 @router.post("/recordatorio")
 async def enviar_recordatorio(payload: RecordatorioRequest):
     db = get_db()
-
-    ticket = db.table("tickets").select(
-        "numero, tramites_config(nombre)"
-    ).eq("id", payload.ticket_id).single().execute()
-
+    ticket = db.table("tickets").select("numero, tramites_config(nombre)").eq("id", payload.ticket_id).single().execute()
     if not ticket.data:
         raise HTTPException(404, "Ticket no encontrado")
-
-    partes = db.table("partes").select(
-        "nombre_completo, telefono"
-    ).eq("ticket_id", payload.ticket_id).not_.is_("telefono", "null").order("orden").limit(1).execute()
-
+    partes = db.table("partes").select("nombre_completo, telefono").eq("ticket_id", payload.ticket_id).not_.is_("telefono", "null").order("orden").limit(1).execute()
     if not partes.data or not partes.data[0].get("telefono"):
         raise HTTPException(400, "No hay número de teléfono en este ticket")
-
     parte = partes.data[0]
-
     await send_wa_recordatorio(
         telefono=parte["telefono"],
         nombre=parte["nombre_completo"] or "Cliente",
         numero_ticket=ticket.data["numero"],
         mensaje_extra=payload.mensaje_personalizado,
     )
-
     db.table("ticket_eventos").insert({
         "ticket_id":   payload.ticket_id,
         "tipo":        "wa_enviado",
         "descripcion": f"Recordatorio WA enviado a {parte['telefono']}",
     }).execute()
-
     return {"status": "enviado", "telefono": parte["telefono"]}
+
 
 @router.post("/webhook")
 async def webhook_whatsapp(request: Request):
-    form = await request.form()
+    form        = await request.form()
     from_number = form.get("From", "").replace("whatsapp:", "")
-    body = form.get("Body", "").strip()
-    
+    to_number   = form.get("To",   "").replace("whatsapp:", "")
+    body        = form.get("Body",  "").strip()
+    profile     = form.get("ProfileName", "")
+
     print(f">>> WA recibido de {from_number}: {body}")
-    
-    estado = conversaciones.get(from_number, {"paso": "inicio"})
-    xml = await procesar_mensaje(from_number, body, estado)
-    
-    # Extraer el texto del XML
-    import re
-    match = re.search(r'<Message>(.*?)</Message>', xml, re.DOTALL)
-    if match:
-        texto = match.group(1).strip()
-        # Enviar via API directamente
-        from services.twilio_service import _get_client
-        client = _get_client()
-        if client:
-            try:
-                client.messages.create(
-                    from_=f"whatsapp:+14155238886",
-                    to=f"whatsapp:{from_number}",
-                    body=texto
-                )
-                print(f">>> WA enviado a {from_number}")
-            except Exception as e:
-                print(f">>> Error enviando WA: {e}")
-    
+
+    db = get_db()
+
+    # Buscar área por número To
+    area_id = None
+    try:
+        area_result = db.table("areas").select("id").eq("numero_twilio", to_number).limit(1).execute()
+        if area_result.data:
+            area_id = area_result.data[0]["id"]
+    except:
+        pass
+
+    # Buscar o crear conversación
+    conv_id = None
+    try:
+        conv_result = db.table("conversaciones_wa").select("id, no_leidos").eq("telefono", from_number).eq("activa", True).limit(1).execute()
+        if conv_result.data:
+            conv_id   = conv_result.data[0]["id"]
+            no_leidos = conv_result.data[0]["no_leidos"] + 1
+            db.table("conversaciones_wa").update({
+                "ultimo_mensaje":    body,
+                "ultimo_mensaje_at": "now()",
+                "no_leidos":         no_leidos,
+            }).eq("id", conv_id).execute()
+        else:
+            nueva_conv = db.table("conversaciones_wa").insert({
+                "telefono":          from_number,
+                "nombre":            profile or from_number,
+                "area_id":           area_id,
+                "ultimo_mensaje":    body,
+                "ultimo_mensaje_at": "now()",
+                "no_leidos":         1,
+            }).execute()
+            if nueva_conv.data:
+                conv_id = nueva_conv.data[0]["id"]
+    except Exception as e:
+        print(f"Error guardando conversación: {e}")
+
+    # Guardar mensaje entrante
+    if conv_id:
+        try:
+            db.table("mensajes_wa").insert({
+                "conversacion_id": conv_id,
+                "direccion":       "entrante",
+                "contenido":       body,
+            }).execute()
+        except Exception as e:
+            print(f"Error guardando mensaje entrante: {e}")
+
+    # Procesar bot
+    estado          = conversaciones.get(from_number, {"paso": "inicio"})
+    texto_respuesta = await procesar_mensaje(from_number, body, estado)
+
+    # Guardar mensaje saliente
+    if conv_id and texto_respuesta:
+        try:
+            db.table("mensajes_wa").insert({
+                "conversacion_id": conv_id,
+                "direccion":       "saliente",
+                "contenido":       texto_respuesta,
+            }).execute()
+            db.table("conversaciones_wa").update({
+                "ultimo_mensaje":    texto_respuesta,
+                "ultimo_mensaje_at": "now()",
+            }).eq("id", conv_id).execute()
+        except Exception as e:
+            print(f"Error guardando mensaje saliente: {e}")
+
+    # Enviar via Twilio
+    from services.twilio_service import _get_client
+    client = _get_client()
+    if client and texto_respuesta:
+        try:
+            numero_from = os.getenv('TWILIO_WHATSAPP_FROM', '+14155238886')
+            if not numero_from.startswith('whatsapp:'):
+                numero_from = f"whatsapp:{numero_from}"
+            client.messages.create(
+                from_=numero_from,
+                to=f"whatsapp:{from_number}",
+                body=texto_respuesta
+            )
+            print(f">>> WA enviado a {from_number}")
+        except Exception as e:
+            print(f">>> Error enviando WA: {e}")
+
     return Response(content="<?xml version='1.0'?><Response/>", media_type="application/xml")
+
+
+@router.post("/enviar")
+async def enviar_mensaje_manual(request: Request):
+    data     = await request.json()
+    telefono = data.get("telefono")
+    mensaje  = data.get("mensaje")
+    conv_id  = data.get("conversacion_id")
+
+    if not telefono or not mensaje:
+        raise HTTPException(status_code=400, detail="telefono y mensaje son requeridos")
+
+    from services.twilio_service import _get_client
+    client = _get_client()
+    if client:
+        numero_from = os.getenv('TWILIO_WHATSAPP_FROM', '+14155238886')
+        if not numero_from.startswith('whatsapp:'):
+            numero_from = f"whatsapp:{numero_from}"
+        client.messages.create(from_=numero_from, to=f"whatsapp:{telefono}", body=mensaje)
+
+    db = get_db()
+    if conv_id:
+        db.table("mensajes_wa").insert({
+            "conversacion_id": conv_id,
+            "direccion":       "saliente",
+            "contenido":       mensaje,
+        }).execute()
+        db.table("conversaciones_wa").update({
+            "ultimo_mensaje":    mensaje,
+            "ultimo_mensaje_at": "now()",
+        }).eq("id", conv_id).execute()
+
+    return {"ok": True}
+
+
+# ─────────────────────────────────────────────
+# CONSTANTES
+# ─────────────────────────────────────────────
+
+MENU_TEXTO = (
+    "Bienvenido a *Notaría Pública No. 3* de Celaya 🏛️\n"
+    "Soy tu asistente virtual.\n\n"
+    "¿En qué podemos ayudarte? Escribe el número:\n\n"
+    "1️⃣ Cancelación de hipoteca\n"
+    "2️⃣ Compraventa de inmueble\n"
+    "3️⃣ Testamento\n"
+    "4️⃣ Poder notarial\n"
+    "5️⃣ Copias certificadas o Testimonio\n"
+    "6️⃣ Otros: Donaciones, Actos de Sociedades, etc.\n"
+    "7️⃣ Trámites administrativos\n\n"
+    "0️⃣ Hablar con un asesor"
+)
+
+OPCIONES_TRAMITE = {
+    "2": "Compraventa de inmueble",
+    "3": "Testamento",
+    "4": "Poder notarial",
+    "5": "Copias certificadas o Testimonio",
+}
+
+TRAMITE_SLUGS = {
+    "Cancelación de hipoteca":          "cancelacion-hipoteca-bancos",
+    "Compraventa de inmueble":           "compraventa-pf",
+    "Compraventa persona física":        "compraventa-pf",
+    "Testamento":                        "testamento",
+    "Testamento público abierto":        "testamento",
+    "Poder notarial":                    "poder-pf",
+    "Poder notarial — persona física":   "poder-pf",
+    "Copias certificadas o Testimonio":  "ratificacion-pf",
+    "asesoría":                          "asesoria-por-asignar",
+}
+
+TEXTO_ASESOR = (
+    "Un asesor te atenderá directamente 👤\n"
+    "Horario: Lun-Vie 9am-6pm\n"
+    "📞 461 613 1144"
+)
+
+TEXTO_NO_ENTENDI = "No entendí tu respuesta 😊\nPor favor responde solo *SÍ* o *NO*."
+
+RESPUESTAS_SI = {"si", "sí", "SI", "SÍ", "s", "S", "1", "claro", "correcto", "yes", "ok"}
+RESPUESTAS_NO = {"no", "NO", "n", "N", "0", "nop", "nel"}
+
+def es_si(msg: str) -> bool:
+    return msg.strip() in RESPUESTAS_SI
+
+def es_no(msg: str) -> bool:
+    return msg.strip() in RESPUESTAS_NO
+
+def es_valido_sino(msg: str) -> bool:
+    return es_si(msg) or es_no(msg)
+
+
+# ─────────────────────────────────────────────
+# BOT — Flujo principal
+# ─────────────────────────────────────────────
 
 async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
     paso = estado.get("paso", "inicio")
-    
-    if paso == "inicio" or mensaje.lower() in ["hola", "hi", "buenas", "buenos días", "inicio"]:
+    msg  = mensaje.strip()
+
+    # Palabras clave globales
+    if msg.lower() in ["nuevo", "nueva solicitud", "otro tramite", "otro trámite"]:
         conversaciones[telefono] = {"paso": "menu"}
-        texto = (
-            "Bienvenido a *Notaría Pública No. 3* de Celaya 🏛️\n"
-            "Soy tu asistente virtual.\n\n"
-            "¿En qué podemos ayudarte?\n\n"
-            "1️⃣ Cancelación de hipoteca\n"
-            "2️⃣ Compraventa de inmueble\n"
-            "3️⃣ Testamento\n"
-            "4️⃣ Poder notarial\n"
-            "5️⃣ Copias certificadas\n"
-            "6️⃣ Otro trámite\n"
-            "0️⃣ Hablar con un asesor"
-        )
-    elif paso == "menu":
-        opciones = {
-            "1": "Cancelación de hipoteca",
-            "2": "Compraventa de inmueble", 
-            "3": "Testamento",
-            "4": "Poder notarial",
-            "5": "Copias certificadas",
-            "6": "Otro trámite",
-            "0": "asesor",
-        }
-        if mensaje in opciones:
-            if mensaje == "0":
-                conversaciones[telefono] = {"paso": "fin"}
-                texto = (
-                    "Un asesor te atenderá directamente 👤\n"
-                    "Horario: Lun-Vie 9am-6pm\n"
-                    "📞 461 613 1144"
-                )
-            else:
-                tramite = opciones[mensaje]
-                conversaciones[telefono] = {"paso": "nombre", "tramite": tramite}
-                texto = f"Perfecto, para iniciar tu solicitud de *{tramite}* necesitamos algunos datos.\n\n¿Cuál es tu nombre?"
-        else:
-            texto = "Por favor escribe el número de la opción que deseas (0-6)"
-    
-    elif paso == "nombre":
-        conversaciones[telefono] = {**estado, "paso": "apellido", "nombre": mensaje}
-        texto = f"Gracias {mensaje} 😊\n¿Cuál es tu apellido?"
-    
-    elif paso == "apellido":
-        conversaciones[telefono] = {**estado, "paso": "telefono_confirm", "apellido": mensaje}
-        texto = "¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
-    
-    elif paso == "telefono_confirm":
-        conversaciones[telefono] = {**estado, "paso": "correo", "telefono_contacto": mensaje}
-        texto = "¿Cuál es tu correo electrónico?\nLo usaremos para enviarte la confirmación."
-    
-    elif paso == "correo":
-        conversaciones[telefono] = {**estado, "paso": "confirmacion", "correo": mensaje}
-        datos = conversaciones[telefono]
-        texto = (
-            f"✅ *Tu solicitud fue recibida*\n\n"
-            f"📋 Trámite: {datos.get('tramite')}\n"
-            f"👤 Nombre: {datos.get('nombre')} {datos.get('apellido')}\n"
-            f"📞 Teléfono: {datos.get('telefono_contacto')}\n"
-            f"📧 Correo: {mensaje}\n\n"
-            f"Un asesor especializado te contactará en las próximas horas hábiles para orientarte sobre el proceso y los requisitos exactos.\n\n"
-            f"*Notaría Pública No. 3 · Celaya, Gto.*"
-        )
-        # Aquí después creamos el ticket automáticamente
-        # Crear ticket automáticamente
-        import asyncio
-        from routers.tickets import crear_ticket, TicketCreate, ParteCreate
+        return MENU_TEXTO
 
-        datos = conversaciones[telefono]
+    if msg.lower() in ["asesor", "hablar con asesor", "ayuda", "help"]:
+        conversaciones[telefono] = {"paso": "fin"}
+        return TEXTO_ASESOR
+
+    # Si ya terminó el flujo
+    if paso == "fin":
+        db = get_db()
         try:
-            # Buscar tramite_id por nombre
-            from services.supabase_client import get_db
-            db = get_db()
-            tramite_result = db.table("tramites_config").select("id").ilike(
-                "nombre", f"%{datos.get('tramite')}%"
-            ).limit(1).execute()
-            
-            if tramite_result.data:
-                tramite_id = tramite_result.data[0]["id"]
-                
-                # Buscar area_id del tramite
-                area_result = db.table("tramites_config").select(
-                    "area_id_default"
-                ).eq("id", tramite_id).single().execute()
-                area_id = area_result.data["area_id_default"]
+            conv_result = db.table("conversaciones_wa").select(
+                "ticket_id, nombre"
+            ).eq("telefono", telefono).eq("activa", True).limit(1).execute()
 
-                ticket_payload = TicketCreate(
-                    tramite_id=tramite_id,
-                    canal="whatsapp",
-                    area_id=area_id,
-                    partes=[ParteCreate(
-                        rol="cliente",
-                        nombre_completo=f"{datos.get('nombre')} {datos.get('apellido')}",
-                        telefono=datos.get('telefono_contacto'),
-                        email=datos.get('correo'),
-                        orden=0,
-                    )]
-                )
-                ticket = await crear_ticket(ticket_payload)
-                print(f">>> Ticket creado automáticamente: {ticket['numero']}")
+            if conv_result.data and conv_result.data[0].get("ticket_id"):
+                nombre_cliente = conv_result.data[0].get("nombre", "").split()[0] or "Cliente"
+                ticket_result  = db.table("tickets").select("numero").eq(
+                    "id", conv_result.data[0]["ticket_id"]
+                ).single().execute()
+
+                if ticket_result.data:
+                    numero = ticket_result.data["numero"]
+                    return (
+                        f"Hola {nombre_cliente} 👋\n\n"
+                        f"Tu solicitud *{numero}* está siendo atendida por nuestro equipo.\n\n"
+                        f"¿En qué más te podemos ayudar?\n\n"
+                        f"Escribe *nuevo* para hacer otra solicitud\n"
+                        f"Escribe *asesor* para hablar directamente con alguien 👤"
+                    )
+        except Exception as e:
+            print(f">>> Error verificando ticket activo: {e}")
+
+        conversaciones[telefono] = {"paso": "menu"}
+        return MENU_TEXTO
+
+    # Reinicio con hola
+    if msg.lower() in ["hola", "hi", "buenas", "buenos días", "menu", "menú", "inicio", "reiniciar"]:
+        conversaciones[telefono] = {"paso": "menu"}
+        return MENU_TEXTO
+
+    # Inicio
+    if paso == "inicio":
+        conversaciones[telefono] = {"paso": "menu"}
+        return MENU_TEXTO
+
+    # ── MENÚ ──
+    if paso == "menu":
+        if msg == "0":
+            conversaciones[telefono] = {"paso": "fin"}
+            return TEXTO_ASESOR
+
+        elif msg == "1":
+            # Flujo especial cancelación de hipoteca
+            conversaciones[telefono] = {"paso": "cancelacion_nombre", "tramite": "Cancelación de hipoteca"}
+            return (
+                "Perfecto. Para iniciar tu solicitud de *Cancelación de hipoteca* "
+                "necesitamos algunos datos.\n\n¿Cuál es tu nombre?"
+            )
+
+        elif msg in OPCIONES_TRAMITE:
+            tramite = OPCIONES_TRAMITE[msg]
+            conversaciones[telefono] = {"paso": "nombre", "tramite": tramite}
+            return (
+                f"Perfecto. Para iniciar tu solicitud de *{tramite}* "
+                f"necesitamos algunos datos.\n\n¿Cuál es tu nombre?"
+            )
+
+        elif msg == "6":
+            conversaciones[telefono] = {"paso": "descripcion_otro"}
+            return (
+                "Por supuesto, con gusto te ayudamos con cualquier trámite notarial. 😊\n\n"
+                "¿Puedes describirnos brevemente qué necesitas?\n"
+                "No te preocupes si no sabes el nombre exacto, nuestro equipo te orientará."
+            )
+
+        elif msg == "7":
+            conversaciones[telefono] = {"paso": "fin"}
+            return (
+                "Para trámites administrativos comunícate directamente con nuestra área administrativa:\n\n"
+                "📞 461 613 1144\n"
+                "Horario: Lun-Vie 9am-6pm\n\n"
+                "*Notaría Pública No. 3 · Celaya, Gto.*"
+            )
+
+        else:
+            return "Por favor escribe el número de la opción que deseas (0-7) 😊"
+
+    # ── FLUJO TRÁMITES 2-5 ──
+    elif paso == "nombre":
+        conversaciones[telefono] = {**estado, "paso": "apellido", "nombre": msg}
+        return f"Gracias {msg} 😊\n¿Cuál es tu apellido?"
+
+    elif paso == "apellido":
+        conversaciones[telefono] = {**estado, "paso": "telefono", "apellido": msg}
+        return "¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
+
+    elif paso == "telefono":
+        conversaciones[telefono] = {**estado, "paso": "correo", "telefono_contacto": msg}
+        return "¿Cuál es tu correo electrónico?\nLo usaremos para confirmarte tu solicitud."
+
+    elif paso == "correo":
+        datos           = {**estado, "correo": msg}
+        conversaciones[telefono] = {"paso": "fin"}
+        nombre_completo = f"{datos.get('nombre', '')} {datos.get('apellido', '')}".strip()
+        tramite         = datos.get("tramite", "")
+
+        try:
+            await _crear_ticket_desde_bot(
+                tramite_nombre=tramite,
+                nombre=nombre_completo,
+                telefono=datos.get("telefono_contacto", ""),
+                correo=msg,
+                canal="whatsapp",
+                wa_from=telefono,
+            )
         except Exception as e:
             print(f">>> Error creando ticket: {e}")
 
-        conversaciones[telefono] = {"paso": "fin"}
-    
-    elif paso == "fin":
-        conversaciones[telefono] = {"paso": "menu"}
-        texto = (
-            "¿En qué más podemos ayudarte?\n\n"
-            "1️⃣ Cancelación de hipoteca\n"
-            "2️⃣ Compraventa de inmueble\n"
-            "3️⃣ Testamento\n"
-            "4️⃣ Poder notarial\n"
-            "5️⃣ Copias certificadas\n"
-            "6️⃣ Otro trámite\n"
-            "0️⃣ Hablar con un asesor"
+        return (
+            f"✅ *Tu solicitud fue recibida*\n\n"
+            f"📋 Trámite: {tramite}\n"
+            f"👤 Nombre: {nombre_completo}\n"
+            f"📞 Teléfono: {datos.get('telefono_contacto', '')}\n"
+            f"📧 Correo: {msg}\n\n"
+            f"Un asesor te contactará en las próximas horas hábiles "
+            f"para orientarte sobre el proceso y los requisitos exactos.\n\n"
+            f"*Notaría Pública No. 3 · Celaya, Gto.* 🏛️"
         )
+
+    # ── FLUJO OPCIÓN 6 ──
+    elif paso == "descripcion_otro":
+        conversaciones[telefono] = {**estado, "paso": "nombre_otro", "descripcion": msg}
+        return (
+            "Entendido, gracias por compartirlo. Un asesor especializado te contactará "
+            "para orientarte sobre el proceso y los requisitos exactos.\n\n"
+            "Para registrar tu solicitud, ¿cuál es tu nombre?"
+        )
+
+    elif paso == "nombre_otro":
+        conversaciones[telefono] = {**estado, "paso": "apellido_otro", "nombre": msg}
+        return f"Gracias {msg} 😊\n¿Cuál es tu apellido?"
+
+    elif paso == "apellido_otro":
+        conversaciones[telefono] = {**estado, "paso": "telefono_otro", "apellido": msg}
+        return "¿A qué teléfono podemos contactarte? Incluye LADA\nEj: 461 123 4567"
+
+    elif paso == "telefono_otro":
+        conversaciones[telefono] = {**estado, "paso": "correo_otro", "telefono_contacto": msg}
+        return "¿Cuál es tu correo electrónico?\n(para enviarte la confirmación)"
+
+    elif paso == "correo_otro":
+        datos           = {**estado, "correo": msg}
+        conversaciones[telefono] = {"paso": "fin"}
+        nombre_completo = f"{datos.get('nombre', '')} {datos.get('apellido', '')}".strip()
+
+        try:
+            await _crear_ticket_desde_bot(
+                tramite_nombre="asesoría",
+                nombre=nombre_completo,
+                telefono=datos.get("telefono_contacto", ""),
+                correo=msg,
+                canal="whatsapp",
+                descripcion=datos.get("descripcion", ""),
+                wa_from=telefono,
+            )
+        except Exception as e:
+            print(f">>> Error creando ticket asesoría: {e}")
+
+        return (
+            f"✅ *Tu solicitud fue registrada*\n\n"
+            f"📋 Trámite: Por definir con asesor\n"
+            f"📝 Descripción: {datos.get('descripcion', '')}\n"
+            f"👤 Nombre: {nombre_completo}\n"
+            f"📞 Teléfono: {datos.get('telefono_contacto', '')}\n"
+            f"📧 Correo: {msg}\n\n"
+            f"Un asesor especializado te contactará a la brevedad.\n\n"
+            f"*Notaría Pública No. 3 · Celaya, Gto.* 🏛️"
+        )
+
+    # ── FLUJO CANCELACIÓN DE HIPOTECA ──
+    elif paso == "cancelacion_nombre":
+        conversaciones[telefono] = {**estado, "paso": "cancelacion_apellido", "nombre": msg}
+        return f"Gracias {msg} 😊\n¿Cuál es tu apellido?"
+
+    elif paso == "cancelacion_apellido":
+        conversaciones[telefono] = {**estado, "paso": "cancelacion_telefono", "apellido": msg}
+        return "¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
+
+    elif paso == "cancelacion_telefono":
+        conversaciones[telefono] = {**estado, "paso": "cancelacion_correo", "telefono_contacto": msg}
+        return "¿Cuál es tu correo electrónico?\nLo usaremos para confirmarte tu solicitud."
+
+    elif paso == "cancelacion_correo":
+        datos           = {**estado, "correo": msg}
+        nombre_completo = f"{datos.get('nombre', '')} {datos.get('apellido', '')}".strip()
+
+        # Crear ticket primero
+        ticket_data = None
+        try:
+            ticket_data = await _crear_ticket_desde_bot(
+                tramite_nombre="Cancelación de hipoteca",
+                nombre=nombre_completo,
+                telefono=datos.get("telefono_contacto", ""),
+                correo=msg,
+                canal="whatsapp",
+                wa_from=telefono,
+            )
+        except Exception as e:
+            print(f">>> Error creando ticket cancelación: {e}")
+
+        numero_ticket = ticket_data["numero"] if ticket_data else "N3-2026-XXXX"
+        ticket_id     = ticket_data["id"]     if ticket_data else None
+
+        conversaciones[telefono] = {
+            **datos,
+            "paso":          "cancelacion_p1",
+            "numero":        numero_ticket,
+            "ticket_id":     ticket_id,
+            "nombre_completo": nombre_completo,
+        }
+
+        return (
+            f"✅ *¡Tu solicitud fue registrada exitosamente!*\n\n"
+            f"📋 *Trámite:* Cancelación de hipoteca\n"
+            f"🎫 *Número de solicitud:* {numero_ticket}\n"
+            f"👤 *Nombre:* {nombre_completo}\n\n"
+            f"Para asignarte al equipo correcto y agilizar tu proceso, "
+            f"necesitamos hacerte *4 preguntas rápidas*.\n\n"
+            f"Por favor responde solo *SÍ* o *NO* a cada una. 👇\n\n"
+            f"*Pregunta 1 de 4* 🏦\n\n"
+            f"¿Ya tienes la *carta instrucción de cancelación* emitida por tu banco "
+            f"o institución financiera (INFONAVIT, FOVISSSTE, etc.)?\n\n"
+            f"Responde *SÍ* o *NO*"
+        )
+
+    elif paso == "cancelacion_p1":
+        if not es_valido_sino(msg):
+            return TEXTO_NO_ENTENDI
+        p1 = "SÍ" if es_si(msg) else "NO"
+        conversaciones[telefono] = {**estado, "p1": p1}
+        if es_si(msg):
+            conversaciones[telefono]["paso"] = "cancelacion_p2"
+            return (
+                "*Pregunta 2 de 4* 💳\n\n"
+                "¿Tu crédito ya fue *liquidado totalmente* ante tu institución financiera?\n\n"
+                "Responde *SÍ* o *NO*"
+            )
+        else:
+            return await _cancelacion_fin_no(telefono, {**estado, "p1": p1}, "p1")
+
+    elif paso == "cancelacion_p2":
+        if not es_valido_sino(msg):
+            return TEXTO_NO_ENTENDI
+        p2 = "SÍ" if es_si(msg) else "NO"
+        conversaciones[telefono] = {**estado, "p2": p2}
+        if es_si(msg):
+            conversaciones[telefono]["paso"] = "cancelacion_p3"
+            return (
+                "*Pregunta 3 de 4* 📄\n\n"
+                "¿Tu escritura fue otorgada en la *Notaría Pública No. 3 de Celaya*?\n\n"
+                "Responde *SÍ* o *NO*"
+            )
+        else:
+            return await _cancelacion_fin_no(telefono, {**estado, "p2": p2}, "p2")
+
+    elif paso == "cancelacion_p3":
+        if not es_valido_sino(msg):
+            return TEXTO_NO_ENTENDI
+        p3 = "SÍ" if es_si(msg) else "NO"
+        conversaciones[telefono] = {**estado, "p3": p3}
+        if es_si(msg):
+            conversaciones[telefono]["paso"] = "cancelacion_p4"
+            return (
+                "*Pregunta 4 de 4* 👤\n\n"
+                "¿El titular del crédito se encuentra *con vida*?\n\n"
+                "Responde *SÍ* o *NO*"
+            )
+        else:
+            return await _cancelacion_otra_notaria(telefono, {**estado, "p3": p3})
+
+    elif paso == "cancelacion_p4":
+        if not es_valido_sino(msg):
+            return TEXTO_NO_ENTENDI
+        p4 = "SÍ" if es_si(msg) else "NO"
+        datos_finales = {**estado, "p4": p4}
+        conversaciones[telefono] = {**datos_finales, "paso": "fin"}
+        if es_si(msg):
+            return await _cancelacion_fin_si(telefono, datos_finales)
+        else:
+            return await _cancelacion_fin_titular_fallecido(telefono, datos_finales)
+
+    # Fallback
+    conversaciones[telefono] = {"paso": "menu"}
+    return MENU_TEXTO
+
+
+# ─────────────────────────────────────────────
+# HELPERS — Cancelación de hipoteca
+# ─────────────────────────────────────────────
+
+async def _guardar_respuestas_cancelacion(ticket_id: str, estado: dict):
+    if not ticket_id:
+        return
+    db = get_db()
+    preguntas = [
+        ("¿Ya tienes la carta instrucción de cancelación?",    estado.get("p1")),
+        ("¿Tu crédito ya fue liquidado totalmente?",           estado.get("p2")),
+        ("¿Tu escritura fue otorgada en la Notaría No. 3?",    estado.get("p3")),
+        ("¿El titular del crédito se encuentra con vida?",     estado.get("p4")),
+    ]
+    for i, (pregunta, respuesta) in enumerate(preguntas):
+        if respuesta:
+            try:
+                db.table("ticket_preguntas").insert({
+                    "ticket_id": ticket_id,
+                    "pregunta":  pregunta,
+                    "respuesta": respuesta,
+                    "orden":     i,
+                }).execute()
+            except Exception as e:
+                print(f">>> Error guardando pregunta {i}: {e}")
+
+
+async def _cancelacion_fin_si(telefono: str, estado: dict) -> str:
+    ticket_id     = estado.get("ticket_id")
+    numero_ticket = estado.get("numero", "N3-2026-XXXX")
+    nombre        = estado.get("nombre_completo", "")
+
+    await _guardar_respuestas_cancelacion(ticket_id, estado)
+
+    try:
+        from services.email_service import send_nuevo_ticket
+        db = get_db()
+        recepcion = db.table("areas").select("id").eq("nombre", "Recepción").single().execute()
+        if recepcion.data:
+            lead = db.table("usuarios_sistema").select("nombre, email").eq(
+                "area_id", recepcion.data["id"]
+            ).eq("rol", "area_lead").single().execute()
+            if lead.data:
+                await send_nuevo_ticket(
+                    destinatario_email="armando@mark-rev.net",
+                    destinatario_nombre=lead.data["nombre"],
+                    ticket_numero=numero_ticket,
+                    tramite_nombre="Cancelación de hipoteca — ✅ LISTA PARA ATENDER (todas las respuestas SÍ)",
+                    area_nombre="Recepción",
+                    cliente_nombre=nombre,
+                    canal="whatsapp",
+                    ticket_id=ticket_id or "",
+                )
+    except Exception as e:
+        print(f">>> Error enviando email cancelación: {e}")
+
+    conversaciones[telefono] = {"paso": "fin"}
+    return (
+        f"✅ *¡Perfecto, tienes todo listo!*\n\n"
+        f"Tus respuestas indican que tu trámite de cancelación de hipoteca "
+        f"puede avanzar sin problema. 🎉\n\n"
+        f"📋 *Solicitud:* {numero_ticket}\n"
+        f"📌 *Estado:* Asignada al equipo de cancelaciones\n\n"
+        f"Un asesor de la notaría se pondrá en contacto contigo a la brevedad "
+        f"para confirmar tu cita y los documentos que debes traer el día de la firma.\n\n"
+        f"Si tienes una duda urgente puedes llamarnos al *461 613 1144* "
+        f"en horario de Lunes a Viernes de 9am a 6pm.\n\n"
+        f"_Notaría Pública No. 3 · Celaya, Gto. 🏛️_"
+    )
+
+
+async def _cancelacion_fin_no(telefono: str, estado: dict, pregunta_no: str) -> str:
+    ticket_id     = estado.get("ticket_id")
+    numero_ticket = estado.get("numero", "N3-2026-XXXX")
+
+    await _guardar_respuestas_cancelacion(ticket_id, estado)
+
+    if ticket_id:
+        try:
+            db = get_db()
+            db.table("ticket_eventos").insert({
+                "ticket_id":   ticket_id,
+                "tipo":        "nota",
+                "descripcion": f"Cliente respondió NO en pregunta {pregunta_no} — requiere asesoría previa",
+            }).execute()
+        except Exception as e:
+            print(f">>> Error guardando evento: {e}")
+
+    conversaciones[telefono] = {"paso": "fin"}
+    return (
+        f"Entendido, gracias por tu respuesta. 😊\n\n"
+        f"Para este tipo de caso un *asesor especializado* de la notaría "
+        f"se pondrá en contacto contigo a la brevedad para orientarte sobre "
+        f"los pasos previos que necesitas completar antes de iniciar el trámite.\n\n"
+        f"🎫 *Tu solicitud:* {numero_ticket}\n"
+        f"📌 *Estado:* En espera de asesoría\n\n"
+        f"Si tienes una duda urgente puedes llamarnos al *461 613 1144* "
+        f"en horario de Lunes a Viernes de 9am a 6pm.\n\n"
+        f"_Notaría Pública No. 3 · Celaya, Gto. 🏛️_"
+    )
+
+
+async def _cancelacion_otra_notaria(telefono: str, estado: dict) -> str:
+    ticket_id     = estado.get("ticket_id")
+    numero_ticket = estado.get("numero", "N3-2026-XXXX")
+
+    await _guardar_respuestas_cancelacion(ticket_id, estado)
+
+    if ticket_id:
+        try:
+            db = get_db()
+            db.table("ticket_eventos").insert({
+                "ticket_id":   ticket_id,
+                "tipo":        "nota",
+                "descripcion": "Escritura otorgada en otra notaría — requiere copia de escritura original como documento adicional",
+            }).execute()
+        except Exception as e:
+            print(f">>> Error guardando evento: {e}")
+
+    conversaciones[telefono] = {"paso": "fin"}
+    return (
+        f"¡No hay problema! 😊 La Notaría No. 3 puede realizar tu cancelación "
+        f"aunque tu escritura haya sido otorgada en otra notaría.\n\n"
+        f"Solo necesitarás traer una *copia de tu escritura original* como documento adicional.\n\n"
+        f"Un asesor se pondrá en contacto contigo para explicarte exactamente "
+        f"qué necesitas y coordinar tu cita.\n\n"
+        f"🎫 *Tu solicitud:* {numero_ticket}\n\n"
+        f"_Notaría Pública No. 3 · Celaya, Gto. 🏛️_\n"
+        f"_461 613 1144 · Lun-Vie 9am–6pm_"
+    )
+
+
+async def _cancelacion_fin_titular_fallecido(telefono: str, estado: dict) -> str:
+    ticket_id     = estado.get("ticket_id")
+    numero_ticket = estado.get("numero", "N3-2026-XXXX")
+
+    await _guardar_respuestas_cancelacion(ticket_id, estado)
+
+    if ticket_id:
+        try:
+            db = get_db()
+            db.table("ticket_eventos").insert({
+                "ticket_id":   ticket_id,
+                "tipo":        "nota",
+                "descripcion": "Titular del crédito fallecido — el trámite cambia de naturaleza, requiere asesoría especializada",
+            }).execute()
+        except Exception as e:
+            print(f">>> Error guardando evento: {e}")
+
+    conversaciones[telefono] = {"paso": "fin"}
+    return (
+        f"Entendido. Lamentamos tu situación. 🙏\n\n"
+        f"Para casos donde el titular del crédito ha fallecido el proceso tiene "
+        f"características especiales. Un *asesor de la notaría* se pondrá en contacto "
+        f"contigo para explicarte con detalle los documentos y pasos a seguir.\n\n"
+        f"🎫 *Tu solicitud:* {numero_ticket}\n\n"
+        f"_Notaría Pública No. 3 · Celaya, Gto. 🏛️_\n"
+        f"_461 613 1144 · Lun-Vie 9am–6pm_"
+    )
+
+
+# ─────────────────────────────────────────────
+# HELPER — Crear ticket desde bot
+# ─────────────────────────────────────────────
+
+async def _crear_ticket_desde_bot(
+    tramite_nombre: str,
+    nombre: str,
+    telefono: str,
+    correo: str,
+    canal: str = "whatsapp",
+    descripcion: str = "",
+    wa_from: str = "",
+) -> dict:
+    from routers.tickets import crear_ticket, TicketCreate, ParteCreate
+    db = get_db()
+
+    # Formatear teléfono
+    tel = telefono.replace(" ", "").replace("-", "")
+    if not tel.startswith("+"):
+        tel = f"+521{tel}" if not tel.startswith("52") else f"+{tel}"
+
+    # Siempre Recepción
+    recepcion = db.table("areas").select("id").eq("nombre", "Recepción").single().execute()
+    area_id_recepcion = recepcion.data["id"] if recepcion.data else None
+
+    # Buscar trámite por slug
+    slug = TRAMITE_SLUGS.get(tramite_nombre)
+    if slug:
+        tramite_result = db.table("tramites_config").select("id").eq("slug", slug).limit(1).execute()
     else:
-        conversaciones[telefono] = {"paso": "inicio"}
-        texto = "Hola 👋 Escribe *hola* para comenzar."
-    
-    return f"""<?xml version="1.0" encoding="UTF-8"?>
-<Response>
-    <Message>{texto}</Message>
-</Response>"""
+        tramite_result = db.table("tramites_config").select("id").ilike("nombre", f"%{tramite_nombre}%").limit(1).execute()
+
+    if tramite_result.data:
+        tramite_id = tramite_result.data[0]["id"]
+    else:
+        tramite_result2 = db.table("tramites_config").select("id").eq("slug", "asesoria-por-asignar").single().execute()
+        tramite_id = tramite_result2.data["id"] if tramite_result2.data else None
+
+    if not tramite_id or not area_id_recepcion:
+        print(f">>> No se encontró trámite ni área para: {tramite_nombre}")
+        return {}
+
+    ticket_payload = TicketCreate(
+        tramite_id=tramite_id,
+        canal=canal,
+        area_id=area_id_recepcion,
+        areas_adicionales=[],
+        partes=[ParteCreate(
+            rol="cliente",
+            nombre_completo=nombre,
+            telefono=tel,
+            email=correo,
+            orden=0,
+        )]
+    )
+
+    ticket = await crear_ticket(ticket_payload)
+    print(f">>> Ticket creado: {ticket['numero']}")
+
+    if descripcion:
+        db.table("ticket_eventos").insert({
+            "ticket_id":   ticket["id"],
+            "tipo":        "nota",
+            "descripcion": f"Descripción del cliente vía WA: {descripcion}",
+        }).execute()
+
+    # Vincular conversación
+    numero_wa = wa_from or tel
+    if numero_wa:
+        try:
+            conv_result = db.table("conversaciones_wa").select("id").eq(
+                "telefono", numero_wa
+            ).eq("activa", True).limit(1).execute()
+            if conv_result.data:
+                db.table("conversaciones_wa").update({
+                    "ticket_id": ticket["id"]
+                }).eq("id", conv_result.data[0]["id"]).execute()
+                print(f">>> Conversación vinculada al ticket {ticket['numero']}")
+        except Exception as e:
+            print(f">>> Error vinculando conversación: {e}")
+
+    return ticket
