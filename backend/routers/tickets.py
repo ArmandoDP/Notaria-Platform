@@ -16,12 +16,15 @@ router = APIRouter()
 
 class ParteCreate(BaseModel):
     rol:              str
-    nombre_completo:  Optional[str] = None
-    curp:             Optional[str] = None
-    rfc:              Optional[str] = None
-    telefono:         Optional[str] = None
-    email:            Optional[str] = None
+    nombre_completo:  str = ""
+    curp:             str = ""
+    rfc:              str = ""
+    telefono:         str = ""
+    email:            str = ""
     es_persona_moral: bool = False
+    es_extranjero:    bool = False   # ← nuevo
+    pasaporte:        str = ""       # ← nuevo
+    residencia:       str = ""       # ← nuevo
     datos_adicionales: dict = {}
     orden:            int = 0
 
@@ -84,6 +87,9 @@ async def crear_ticket(payload: TicketCreate):
             "telefono":         parte.telefono,
             "email":            parte.email,
             "es_persona_moral": parte.es_persona_moral,
+            "es_extranjero":    getattr(parte, 'es_extranjero', False),
+            "pasaporte":        getattr(parte, 'pasaporte', None),
+            "residencia":       getattr(parte, 'residencia', None),
             "datos_adicionales": parte.datos_adicionales,
             "orden":            parte.orden,
         }).execute()
