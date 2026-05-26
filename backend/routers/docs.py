@@ -1,17 +1,18 @@
 import zipfile
 import io
-
+import asyncio
 
 from typing import Optional
 from fastapi.responses import StreamingResponse
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 from services.azure_storage import upload_to_blob
-from services.azure_ocr import process_document_ocr
 from services.azure_ai import generar_alerta_ia
 from services.supabase_client import get_db
 from datetime import datetime
 
 router = APIRouter()
+
+# asyncio.create_task(_analizar_y_actualizar(doc_id, blob_url, doc_tipo_id))
 
 @router.post("/upload")
 async def subir_documento(
@@ -46,55 +47,14 @@ async def subir_documento(
         doc_tipo_id=doc_tipo_id,
     )
 
-    # 2. OCR con Azure Document Intelligence
-    datos_ocr = {}
-    alerta_ia = None
-    fecha_vigencia = None
-
-    try:
-        ocr_result = await process_document_ocr(
-            blob_url=blob_url,
-            doc_tipo=doc_tipo.data,
-        )
-        datos_ocr      = ocr_result.get("campos", {})
-        fecha_raw = datos_ocr.get("fecha_vigencia") or datos_ocr.get("fecha_vencimiento")
-        fecha_vigencia = None
-        if fecha_raw:
-            try:
-                from datetime import datetime
-                # Intentar varios formatos
-                for fmt in ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y"]:
-                    try:
-                        fecha_vigencia = datetime.strptime(str(fecha_raw), fmt).date().isoformat()
-                        break
-                    except:
-                        continue
-            except:
-                fecha_vigencia = None
-
-        # 3. Alerta con Claude si aplica
-        if doc_tipo.data.get("alerta_ia") and datos_ocr:
-            alerta_ia = await generar_alerta_ia(
-                campos_ocr=datos_ocr,
-                doc_tipo=doc_tipo.data,
-            )
-            if alerta_ia == "OK":
-                alerta_ia = None
-
-    except Exception as e:
-        print(f"OCR error: {e}")
-        alerta_ia = "No se pudo procesar automáticamente. Revisión manual requerida."
-
-    # 4. Guardar en Supabase
+    # 2. Guardar en Supabase primero con estado "recibido"
     doc_data = {
-        "ticket_id":         ticket_id,
-        "doc_tipo_id":       doc_tipo_id,
-        "parte_id":          parte_id,
-        "estado":            "ocr_procesado" if datos_ocr else "recibido",
-        "archivo_url":       blob_url,
-        "datos_ocr":         datos_ocr,
-        "alerta_ia":         alerta_ia,
-        "fecha_vigencia_doc": fecha_vigencia,
+        "ticket_id":   ticket_id,
+        "doc_tipo_id": doc_tipo_id,
+        "parte_id":    parte_id,
+        "estado":      "recibido",
+        "archivo_url":    blob_url,
+        "datos_ocr":   {},
     }
 
     existing = db.table("documentos").select("id").eq(
@@ -102,25 +62,83 @@ async def subir_documento(
     ).eq("doc_tipo_id", doc_tipo_id).execute()
 
     if existing.data:
-        result = db.table("documentos").update(doc_data).eq(
-            "id", existing.data[0]["id"]
-        ).execute()
+        doc_id = existing.data[0]["id"]
+        result = db.table("documentos").update(doc_data).eq("id", doc_id).execute()
     else:
         result = db.table("documentos").insert(doc_data).execute()
+        doc_id = result.data[0]["id"]
 
-    # 5. Registrar evento
+    # 3. Registrar evento
     db.table("ticket_eventos").insert({
         "ticket_id":   ticket_id,
         "tipo":        "doc_subido",
         "descripcion": f"Documento subido: {doc_tipo.data['nombre']}",
-        "metadata":    {"alerta": alerta_ia, "ocr_campos": list(datos_ocr.keys())},
     }).execute()
 
-    return {
-        "documento": result.data[0],
-        "datos_ocr": datos_ocr,
-        "alerta_ia": alerta_ia,
-    }
+    # 4. Lanzar análisis IA en background
+    import asyncio
+    asyncio.create_task(_analizar_y_actualizar(
+        doc_id=doc_id,
+        blob_url=blob_url,
+        nombre_doc=doc_tipo.data["nombre"],
+        descripcion_vigencia=doc_tipo.data.get("descripcion_vigencia", ""),
+        ticket_id=ticket_id,
+    ))
+
+    return {"documento": result.data[0]}
+
+
+async def _analizar_y_actualizar(
+    doc_id: str,
+    blob_url: str,
+    nombre_doc: str,
+    descripcion_vigencia: str,
+    ticket_id: str,
+):
+    """Analiza el documento con IA y actualiza el estado en BD"""
+    try:
+        db = get_db()
+
+        from services.azure_ocr import analizar_documento
+        resultado = await analizar_documento(blob_url, nombre_doc, descripcion_vigencia)
+
+        print(f">>> Resultado completo: {resultado}")  # ← agrega esto
+
+        # Mapear estado IA a estado del documento
+        estado_map = {
+            "validado":  "validado",
+            "rechazado": "rechazado",
+            "revisar":   "ocr_procesado",
+            "error":     "recibido",
+        }
+        nuevo_estado = estado_map.get(resultado["estado_ia"], "ocr_procesado")
+
+        # Actualizar documento en BD
+        update_result = db.table("documentos").update({
+            "estado":    nuevo_estado,
+            "datos_ocr": {
+                "campos":       resultado["campos_extraidos"],
+                "validaciones": resultado["validaciones"],
+                "estado_ia":    resultado["estado_ia"],
+                "mensaje_ia":   resultado["mensaje_ia"],
+                "confianza":    resultado["confianza"],
+                "tipo_doc":     resultado["tipo_detectado"],
+            }
+        }).eq("id", doc_id).execute()
+
+        print(f">>> Update result: {update_result.data}")
+
+        # Registrar evento con resultado
+        db.table("ticket_eventos").insert({
+            "ticket_id":   ticket_id,
+            "tipo":        "doc_analizado",
+            "descripcion": f"IA analizó {nombre_doc}: {resultado['mensaje_ia']}",
+        }).execute()
+
+        print(f">>> Doc {doc_id} analizado: {resultado['estado_ia']} — {resultado['mensaje_ia']}")
+
+    except Exception as e:
+        print(f">>> Error analizando doc {doc_id}: {e}")
 
 
 @router.patch("/{doc_id}/validar")
@@ -154,12 +172,12 @@ async def upload_publico(
     if not ticket_result.data:
         raise HTTPException(status_code=403, detail="Token inválido o expirado")
 
-    # Reusar la lógica existente de upload
+    # Reusar la lógica de upload normal
     return await subir_documento(
         ticket_id=ticket_id,
         doc_tipo_id=doc_tipo_id,
-        archivo=archivo,
         parte_id=parte_id,
+        archivo=archivo,
     )
 
 @router.get("/descargar-expediente/{ticket_id}")
