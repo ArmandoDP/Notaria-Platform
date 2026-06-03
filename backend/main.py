@@ -24,6 +24,7 @@ app.add_middleware(
     allow_origins=[
         "http://localhost:3000",
         "https://notaria-frontend-three.vercel.app",
+        "https://crm.notaria3.com",
         os.getenv("FRONTEND_URL", ""),
     ],
     allow_credentials=True,
