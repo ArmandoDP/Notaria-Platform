@@ -4,6 +4,7 @@ from typing import List, Optional
 from datetime import datetime, timedelta
 from supabase import create_client
 import os
+import uuid
 
 def get_db():
     return create_client(
@@ -36,7 +37,13 @@ class TicketCreate(BaseModel):
     partes:            List[ParteCreate] = []
 
 def generar_numero():
-    return f"N3-{datetime.now().year}-{str(int(datetime.now().timestamp() * 1000))[-6:]}"
+    db = get_db()
+    año = datetime.now().year
+    count = db.table("tickets").select(
+        "id", count="exact"
+    ).like("numero", f"N3-{año}-%").execute()
+    siguiente = (count.count or 0) + 1
+    return f"N3-{año}-{str(siguiente).zfill(3)}"
 
 @router.post("/")
 async def crear_ticket(payload: TicketCreate):
@@ -92,28 +99,32 @@ async def crear_ticket(payload: TicketCreate):
             "residencia":       getattr(parte, 'residencia', None),
             "datos_adicionales": parte.datos_adicionales,
             "orden":            parte.orden,
+            "upload_token":        str(uuid.uuid4()),
+            "upload_token_activo": True,
         }).execute()
         if parte_result.data:
             partes_insertadas.append(parte_result.data[0])
 
     # Insertar checklist de documentos
-    doc_tipos = db.table("doc_tipos_config").select("id").eq(
-        "tramite_id", payload.tramite_id
-    ).eq("activo", True).execute()
+    doc_tipos = db.table("doc_tipos_config").select(
+        "id, para_rol"
+    ).eq("tramite_id", payload.tramite_id).eq("activo", True).execute()
+
+    # Crear mapa rol → parte_id
+    rol_a_parte_id: dict = {}
+    for parte in partes_insertadas:
+        rol_a_parte_id[parte["rol"]] = parte["id"]
 
     for doc in (doc_tipos.data or []):
+        para_rol  = doc.get("para_rol")
+        parte_id  = rol_a_parte_id.get(para_rol) if para_rol else None
+
         db.table("documentos").insert({
             "ticket_id":   ticket_id,
             "doc_tipo_id": doc["id"],
             "estado":      "pendiente",
+            "parte_id":    parte_id,
         }).execute()
-
-    # Registrar evento
-    db.table("ticket_eventos").insert({
-        "ticket_id":   ticket_id,
-        "tipo":        "estado_cambio",
-        "descripcion": f"Ticket creado — canal: {payload.canal}",
-    }).execute()
 
     # Enviar WA de confirmación
     primer_telefono = next((p.telefono for p in payload.partes if p.telefono), None)
@@ -150,59 +161,67 @@ async def crear_ticket(payload: TicketCreate):
         except Exception as e:
             print(f"WA error: {e}")
         # Notificar al area_lead del área
+    # Notificar a TODO el equipo del área
     try:
         from services.email_service import send_nuevo_ticket
 
-        # Buscar area_lead del área
-        usuarios_area = db.table("usuarios_sistema").select(
-            "nombre, email"
-        ).eq("area_id", payload.area_id).eq("rol", "area_lead").limit(1).execute()
-
-        # Buscar area_lead de Recepción también
+        area_data = db.table("areas").select("nombre").eq("id", payload.area_id).single().execute()
         recepcion = db.table("areas").select("id").eq("nombre", "Recepción").single().execute()
-        usuarios_recepcion = []
-        if recepcion.data:
-            usuarios_recepcion = db.table("usuarios_sistema").select(
-                "nombre, email"
-            ).eq("area_id", recepcion.data["id"]).eq("rol", "area_lead").limit(1).execute().data or []
 
-        # Obtener datos del área y trámite
-        area_data   = db.table("areas").select("nombre").eq("id", payload.area_id).single().execute()
-        primer_parte = next((p for p in payload.partes if p.nombre_completo), None)
+        primer_parte   = next((p for p in payload.partes if p.nombre_completo), None)
         cliente_nombre = primer_parte.nombre_completo if primer_parte else "Cliente"
+        area_nombre    = area_data.data["nombre"] if area_data.data else ""
 
+        # Todos los usuarios del área (lead + agentes)
+        usuarios_area = db.table("usuarios_sistema").select("id, nombre, email").eq(
+            "area_id", payload.area_id
+        ).eq("activo", True).execute().data or []
+
+        # Agregar área de Recepción si es diferente
+        usuarios_recepcion = []
+        if recepcion.data and recepcion.data["id"] != payload.area_id:
+            usuarios_recepcion = db.table("usuarios_sistema").select("id, nombre, email").eq(
+                "area_id", recepcion.data["id"]
+            ).eq("activo", True).execute().data or []
+
+        # Combinar sin duplicados
+        ids_vistos = set()
         destinatarios = []
-        if usuarios_area.data:
-            destinatarios.extend(usuarios_area.data)
-        for u in usuarios_recepcion:
-            if u not in destinatarios:
+        for u in usuarios_area + usuarios_recepcion:
+            if u["id"] not in ids_vistos and u.get("email"):
+                ids_vistos.add(u["id"])
                 destinatarios.append(u)
 
         for usuario in destinatarios:
+            # Notificación en plataforma — todos
+            db.table("notificaciones").insert({
+                "usuario_id":  usuario["id"],
+                "tipo":        "nuevo_ticket",
+                "titulo":      f"Nueva solicitud — {ticket['numero']}",
+                "descripcion": f"{tramite.data['nombre']} · {cliente_nombre}",
+                "ticket_id":   ticket["id"],
+            }).execute()
+
+            # Email — todos (lead + agentes)
             await send_nuevo_ticket(
-                # destinatario_email=usuario["email"],
-                destinatario_email="armando@mark-rev.net",
+                destinatario_email=usuario["email"],
                 destinatario_nombre=usuario["nombre"],
                 ticket_numero=ticket["numero"],
                 tramite_nombre=tramite.data["nombre"],
-                area_nombre=area_data.data["nombre"] if area_data.data else "",
+                area_nombre=area_nombre,
                 cliente_nombre=cliente_nombre,
                 canal=payload.canal,
                 ticket_id=ticket["id"],
             )
 
-            # Buscar usuario_id por email
-            usuario_result = db.table("usuarios_sistema").select("id").eq("email", usuario["email"]).single().execute()
-            if usuario_result.data:
-                db.table("notificaciones").insert({
-                    "usuario_id":  usuario_result.data["id"],
-                    "tipo":        "nuevo_ticket",
-                    "titulo":      f"Nueva solicitud — {ticket['numero']}",
-                    "descripcion": f"{tramite.data['nombre']} · {cliente_nombre}",
-                    "ticket_id":   ticket["id"],
-                }).execute()
-
     except Exception as e:
         print(f">>> Error enviando notificaciones: {e}")
+
+    # Registrar evento
+    db.table("ticket_eventos").insert({
+        "ticket_id":   ticket_id,
+        "tipo":        "estado_cambio",
+        "descripcion": f"Ticket creado — canal: {payload.canal}",
+    }).execute()
 
     return ticket

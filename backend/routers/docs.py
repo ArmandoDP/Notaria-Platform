@@ -128,6 +128,31 @@ async def _analizar_y_actualizar(
 
         print(f">>> Update result: {update_result.data}")
 
+        # Obtener área del ticket para notificar
+        ticket = db.table("tickets").select("area_id, numero").eq("id", ticket_id).single().execute()
+        if ticket.data:
+            usuarios = db.table("usuarios_sistema").select("id").eq(
+                "area_id", ticket.data["area_id"]
+            ).eq("activo", True).execute().data or []
+
+            # Tipo y título según resultado IA
+            if resultado["estado_ia"] == "rechazado":
+                tipo   = "doc_rechazado"
+                titulo = f"⚠ Documento rechazado — {ticket.data['numero']}"
+                desc   = f"{nombre_doc}: {resultado['mensaje_ia']}"
+            elif resultado["estado_ia"] == "validado":
+                tipo   = "doc_validado"
+                titulo = f"✅ Documento validado — {ticket.data['numero']}"
+                desc   = f"{nombre_doc} validado por IA"
+            else:
+                tipo   = "doc_subido"
+                titulo = f"📎 Nuevo documento — {ticket.data['numero']}"
+                desc   = f"El cliente subió: {nombre_doc}"
+
+            notifs = [{"usuario_id": u["id"], "tipo": tipo, "titulo": titulo, "descripcion": desc, "ticket_id": ticket_id} for u in usuarios]
+            if notifs:
+                db.table("notificaciones").insert(notifs).execute()
+
         # Registrar evento con resultado
         db.table("ticket_eventos").insert({
             "ticket_id":   ticket_id,
@@ -184,7 +209,6 @@ async def upload_publico(
 async def descargar_expediente(ticket_id: str):
     db = get_db()
 
-    # Traer ticket con documentos
     ticket = db.table("tickets").select(
         "numero, tramites_config(nombre, requiere_partes)"
     ).eq("id", ticket_id).single().execute()
@@ -199,39 +223,19 @@ async def descargar_expediente(ticket_id: str):
     if not documentos.data:
         raise HTTPException(404, "Sin documentos")
 
-    docs = documentos.data
-
-    # Verificar que todos los obligatorios estén subidos
-    obligatorios_pendientes = [
-        d for d in docs
-        if d.get("doc_tipos_config", {}).get("obligatorio") and
-        d.get("estado") in ("pendiente", "rechazado") and
-        not d.get("archivo_url")
-    ]
-
-    if obligatorios_pendientes:
-        nombres = [d["doc_tipos_config"]["nombre"] for d in obligatorios_pendientes]
-        raise HTTPException(
-            status_code=400,
-            detail=f"Faltan documentos obligatorios: {', '.join(nombres)}"
-        )
-
-    # Filtrar solo docs con archivo subido
-    docs_con_archivo = [d for d in docs if d.get("archivo_url")]
+    # ← Ya no verifica obligatorios — descarga lo que haya
+    docs_con_archivo = [d for d in documentos.data if d.get("archivo_url")]
 
     if not docs_con_archivo:
-        raise HTTPException(400, "No hay documentos subidos")
+        raise HTTPException(400, "No hay documentos subidos aún")
 
-    # Obtener partes config para nombres de carpetas
     requiere_partes = ticket.data.get("tramites_config", {}).get("requiere_partes") or []
     rol_a_nombre: dict = {}
     for p in requiere_partes:
         rol_a_nombre[p["rol"]] = p["rol"].replace("_", " ").title()
 
     numero_ticket = ticket.data["numero"]
-
-    # Generar ZIP en memoria
-    zip_buffer = io.BytesIO()
+    zip_buffer    = io.BytesIO()
 
     from services.azure_storage import download_blob_bytes
 
@@ -241,22 +245,16 @@ async def descargar_expediente(ticket_id: str):
             para_rol = config.get("para_rol", "operacion")
             nombre   = config.get("nombre", "documento")
 
-            # Nombre de carpeta
-            if para_rol and para_rol not in ("operacion", "inmueble"):
-                carpeta = rol_a_nombre.get(para_rol, para_rol.replace("_", " ").title())
-            else:
-                carpeta = "Documentos de la operación"
+            carpeta = rol_a_nombre.get(para_rol, para_rol.replace("_", " ").title()) \
+                      if para_rol and para_rol not in ("operacion", "inmueble") \
+                      else "Documentos de la operación"
 
-            # Extensión del archivo desde la URL
             blob_url = doc["archivo_url"]
             ext      = blob_url.split(".")[-1].split("?")[0] if "." in blob_url else "pdf"
-            nombre_archivo = f"{nombre}.{ext}"
 
-            # Descargar bytes del blob
             try:
                 contenido = await download_blob_bytes(blob_url)
-                ruta_zip  = f"{numero_ticket}/{carpeta}/{nombre_archivo}"
-                zf.writestr(ruta_zip, contenido)
+                zf.writestr(f"{numero_ticket}/{carpeta}/{nombre}.{ext}", contenido)
             except Exception as e:
                 print(f">>> Error descargando {blob_url}: {e}")
                 continue
@@ -266,7 +264,36 @@ async def descargar_expediente(ticket_id: str):
     return StreamingResponse(
         zip_buffer,
         media_type="application/zip",
-        headers={
-            "Content-Disposition": f"attachment; filename={numero_ticket}.zip"
-        }
+        headers={"Content-Disposition": f"attachment; filename={numero_ticket}.zip"}
+    )
+
+@router.post("/upload-parte")
+async def upload_por_parte(
+    ticket_id:    str = Form(...),
+    doc_tipo_id:  str = Form(...),
+    archivo:      UploadFile = File(...),
+    upload_token: str = Form(...),
+    parte_id:     Optional[str] = Form(None),
+):
+    db = get_db()
+
+    # Verificar token de la parte
+    parte_result = db.table("partes").select("id, rol, ticket_id").eq(
+        "upload_token", upload_token
+    ).eq("upload_token_activo", True).single().execute()
+
+    if not parte_result.data:
+        raise HTTPException(status_code=403, detail="Link inválido o expirado")
+
+    parte = parte_result.data
+
+    # Verificar que el ticket coincide
+    if parte["ticket_id"] != ticket_id:
+        raise HTTPException(status_code=403, detail="Link inválido")
+
+    return await subir_documento(
+        ticket_id=ticket_id,
+        doc_tipo_id=doc_tipo_id,
+        parte_id=parte["id"],
+        archivo=archivo,
     )

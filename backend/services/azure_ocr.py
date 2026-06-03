@@ -162,19 +162,42 @@ async def analizar_documento(blob_url: str, nombre_doc: str, descripcion_vigenci
                 resultado["mensaje_ia"] = "Documento ilegible — por favor sube una foto más clara"
                 return resultado
 
-            # Extraer campos
-            for campo in ["FirstName", "LastName", "DateOfBirth", "DateOfExpiry", "DocumentNumber", "PersonalNumber"]:
-                if campo in campos and campos[campo].value:
-                    resultado["campos_extraidos"][campo] = str(campos[campo].value)
+            # Extraer campos — compatible con versiones nuevas y viejas del SDK
+            def get_field_value(field):
+                if field is None:
+                    return None
+                # Intentar diferentes atributos según versión del SDK
+                for attr in ['value', 'content', 'value_string', 'value_date']:
+                    try:
+                        val = getattr(field, attr, None)
+                        if val is not None:
+                            return str(val)
+                    except:
+                        pass
+                return None
+
+            for campo_nombre in ["FirstName", "LastName", "DateOfBirth", "DateOfExpiry", "DocumentNumber", "PersonalNumber"]:
+                if campo_nombre in campos:
+                    val = get_field_value(campos[campo_nombre])
+                    if val:
+                        resultado["campos_extraidos"][campo_nombre] = val
 
             # Validar vigencia INE
-            if "DateOfExpiry" in campos and campos["DateOfExpiry"].value:
-                expiry = campos["DateOfExpiry"].value
-                if isinstance(expiry, str):
+            if "DateOfExpiry" in campos and campos["DateOfExpiry"] is not None:
+                expiry_raw = get_field_value(campos["DateOfExpiry"])
+                expiry = None
+                if expiry_raw:
                     try:
-                        expiry = datetime.strptime(expiry, "%Y-%m-%d")
+                        from datetime import datetime
+                        for fmt in ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y"]:
+                            try:
+                                expiry = datetime.strptime(str(expiry_raw), fmt)
+                                break
+                            except:
+                                continue
                     except:
-                        expiry = None
+                        pass
+
                 if expiry and expiry < datetime.now():
                     resultado["validaciones"].append({
                         "campo":   "vigencia",
@@ -183,14 +206,14 @@ async def analizar_documento(blob_url: str, nombre_doc: str, descripcion_vigenci
                     })
                     resultado["estado_ia"]  = "rechazado"
                     resultado["mensaje_ia"] = f"INE vencida — venció el {expiry.strftime('%d/%m/%Y')}"
-                else:
+                elif expiry:
                     resultado["validaciones"].append({
                         "campo":   "vigencia",
                         "valido":  True,
-                        "mensaje": f"INE vigente hasta {expiry.strftime('%d/%m/%Y') if expiry else 'fecha no detectada'}"
+                        "mensaje": f"INE vigente hasta {expiry.strftime('%d/%m/%Y')}"
                     })
 
-            # Extraer CURP si viene en PersonalNumber
+            # CURP desde PersonalNumber
             if "PersonalNumber" in resultado["campos_extraidos"]:
                 curp_val = validar_curp(resultado["campos_extraidos"]["PersonalNumber"])
                 resultado["validaciones"].append({"campo": "curp", **curp_val})

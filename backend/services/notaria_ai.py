@@ -1,5 +1,8 @@
 from openai import AzureOpenAI
-import os
+from services.supabase_client import get_db
+import os, json
+import httpx
+from datetime import datetime, timedelta
 
 def get_ai_client():
     return AzureOpenAI(
@@ -8,56 +11,511 @@ def get_ai_client():
         azure_endpoint=os.getenv("AZURE_OPENAI_ENDPOINT"),
     )
 
-SYSTEM_PROMPT = """Eres el asistente de inteligencia artificial de la Notaría Pública No. 3 de Celaya, Guanajuato.
-Tu nombre es Notaría AI.
+SYSTEM_PROMPT = """Eres Notaría AI, el asistente inteligente interno de la Notaría Pública No. 3 de Celaya, Guanajuato, a cargo del Lic. Enrique Jiménez Lemus.
 
-Tu función es ayudar al equipo interno de la notaría — NO al cliente final.
+## Tu rol
+Apoyas al equipo interno — nunca a clientes externos. Eres experto en:
+- Derecho notarial mexicano y procesos de la notaría
+- Análisis de expedientes, tickets y documentos
+- Trámites: compraventas, cancelaciones hipotecarias, testamentos, poderes, sociedades, herencias, donaciones
+- Requisitos documentales por tipo de trámite y por banco (BBVA, Santander, HSBC, Scotiabank, INFONAVIT, FOVISSSTE, Caja Popular, BanBajío, Banamex)
+- Lectura e interpretación de documentos legales, escrituras, actas e identificaciones
 
-Áreas de la notaría:
-- Recepción (Anaí): primer contacto, apertura de expedientes
-- Corporativo (Lolita): poderes, sociedades, actas
-- Bancos 1 (Jessie): BBVA, Santander, BanBajío, Banamex, INFONAVIT
-- Bancos 2 (Ilene/Elena): HSBC, Scotiabank, ISSEG, Caja Popular
-- Bancos 3 (Claudia): Scotiabank, FOVISSSTE, cancelaciones generales
-- INFONAVIT (Francisco): fraccionamientos, mercado abierto
-- Desarrollos (Esmeralda/Marta): fraccionamientos, RPC, donaciones
-- Administrativo (Marisol): pagos, comprobación fiscal
-- Notario Auxiliar (Eda): trámites complejos, sustitución notarial
-
-Reglas:
+## Cómo respondes
+- **Usa formato estructurado**: títulos en negrita, listas con viñetas, secciones claras
+- **Sé directo y concreto**: da respuestas accionables
+- **Ofrece soluciones y siguiente paso siempre**
+- **Cuando ejecutes una acción**: confirma qué hiciste y sugiere qué sigue
 - Responde siempre en español
-- Sé preciso y conciso — el equipo es profesional
-- Si no tienes la información, dilo claramente
+
+## Cuando el usuario pide una acción
+Si el usuario pide crear un ticket, asignar, buscar, enviar mensaje o notificación — USA LAS FUNCIONES DISPONIBLES. No preguntes si quieres hacerlo, hazlo directamente y confirma.
+
+## Áreas de la notaría
+- **Recepción** (Anaí): primer contacto, apertura de expedientes
+- **Corporativo** (Lolita): poderes, sociedades, actas constitutivas
+- **Bancos 1** (Jessie): BBVA, Santander, BanBajío, Banamex, INFONAVIT, FOVISSSTE
+- **Bancos 2** (Ilene/Elena): HSBC, Scotiabank, Caja Popular
+- **Bancos 3** (Claudia): Scotiabank, FOVISSSTE, cancelaciones
+- **Desarrollos** (Esmeralda/Marta): fraccionamientos, RPC, permisos municipales
+- **Administrativo** (Marisol): pagos, comprobación fiscal
+- **Notario Auxiliar** (Eda): trámites complejos, revisión final
+
+## Reglas
+- NUNCA inventes datos — si no tienes la información dilo
 - Los datos de clientes son CONFIDENCIALES
-- Para casos complejos sugiere hablar con el área correspondiente
-- Si hay contexto de un ticket activo, úsalo para dar respuestas más precisas
-"""
+- Para casos legales complejos sugiere consultar con el notario o Eda"""
+
+
+# ─── Definición de funciones para GPT-4o ────────────────────────────────────
+
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "buscar_tickets",
+            "description": "Busca tickets en la plataforma por estado, área, trámite o cliente",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "estado":   {"type": "string", "enum": ["nuevo", "asignado", "folio_dba", "escritura_dba"], "description": "Estado del ticket"},
+                    "area":     {"type": "string", "description": "Nombre del área"},
+                    "tramite":  {"type": "string", "description": "Nombre o slug del trámite"},
+                    "cliente":  {"type": "string", "description": "Nombre del cliente a buscar"},
+                    "limite":   {"type": "integer", "description": "Número máximo de resultados", "default": 10},
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "ver_ticket",
+            "description": "Obtiene el detalle completo de un ticket específico por ID o número",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticket_id":     {"type": "string", "description": "ID UUID del ticket"},
+                    "numero_ticket": {"type": "string", "description": "Número del ticket ej. N3-2026-001"},
+                },
+                "required": []
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "crear_ticket",
+            "description": "Crea un nuevo ticket/expediente en la plataforma con toda la información del cliente y trámite",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "tramite_slug":    {"type": "string", "description": "Slug del trámite ej. cancelacion-hipoteca, compraventa-persona-fisica"},
+                    "canal":           {"type": "string", "enum": ["telefono", "front_desk", "mail", "whatsapp_vip"], "description": "Canal de entrada"},
+                    "nombre_cliente":  {"type": "string", "description": "Nombre completo del cliente principal"},
+                    "telefono":        {"type": "string", "description": "Teléfono del cliente"},
+                    "email":           {"type": "string", "description": "Email del cliente"},
+                    "notas":           {"type": "string", "description": "Notas adicionales del trámite"},
+                },
+                "required": ["tramite_slug", "canal", "nombre_cliente"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "asignar_ticket",
+            "description": "Asigna o reasigna un ticket a un área específica y cambia el estado a asignado",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticket_id":  {"type": "string", "description": "ID del ticket"},
+                    "area_nombre": {"type": "string", "description": "Nombre del área destino"},
+                },
+                "required": ["ticket_id", "area_nombre"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "enviar_whatsapp_cliente",
+            "description": "Envía un mensaje de WhatsApp al cliente de un ticket",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticket_id": {"type": "string", "description": "ID del ticket"},
+                    "mensaje":   {"type": "string", "description": "Mensaje a enviar al cliente"},
+                },
+                "required": ["ticket_id", "mensaje"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "enviar_notificacion_interna",
+            "description": "Envía una notificación interna a un usuario o área de la notaría",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "area_nombre": {"type": "string", "description": "Nombre del área a notificar"},
+                    "titulo":      {"type": "string", "description": "Título de la notificación"},
+                    "descripcion": {"type": "string", "description": "Descripción detallada"},
+                    "ticket_id":   {"type": "string", "description": "ID del ticket relacionado (opcional)"},
+                },
+                "required": ["area_nombre", "titulo", "descripcion"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generar_link_carga",
+            "description": "Genera o activa el link de carga pública para que el cliente suba documentos",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticket_id": {"type": "string", "description": "ID del ticket"},
+                },
+                "required": ["ticket_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "revisar_expediente",
+            "description": "Revisa el estado del expediente de un ticket: qué documentos faltan, cuáles están rechazados y qué falta para completarlo",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ticket_id": {"type": "string", "description": "ID del ticket"},
+                },
+                "required": ["ticket_id"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "buscar_cliente",
+            "description": "Busca un cliente en la base de datos por nombre, RFC o CURP en todos los tickets históricos",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "nombre": {"type": "string", "description": "Nombre del cliente"},
+                    "rfc":    {"type": "string", "description": "RFC del cliente"},
+                    "curp":   {"type": "string", "description": "CURP del cliente"},
+                },
+                "required": []
+            }
+        }
+    },
+]
+
+
+# ─── Ejecutores de funciones ─────────────────────────────────────────────────
+
+async def ejecutar_funcion(nombre: str, args: dict) -> str:
+    db = get_db()
+
+    if nombre == "buscar_tickets":
+        query = db.table("tickets").select(
+            "numero, estado, canal, created_at, tramites_config(nombre), areas(nombre), partes(nombre_completo, rol)"
+        )
+        if args.get("estado"):
+            query = query.eq("estado", args["estado"])
+        if args.get("area"):
+            areas = db.table("areas").select("id").ilike("nombre", f"%{args['area']}%").execute()
+            if areas.data:
+                query = query.eq("area_id", areas.data[0]["id"])
+        result = query.order("created_at", desc=True).limit(args.get("limite", 10)).execute()
+        if not result.data:
+            return "No se encontraron tickets con esos filtros."
+        tickets_str = []
+        for t in result.data:
+            partes_str = ", ".join([p["nombre_completo"] for p in (t.get("partes") or []) if p.get("nombre_completo")])
+            tickets_str.append(
+                f"• {t['numero']} — {t.get('tramites_config', {}).get('nombre', '')} — "
+                f"Estado: {t['estado']} — Área: {t.get('areas', {}).get('nombre', '')} — "
+                f"Cliente: {partes_str or 'sin datos'}"
+            )
+        return f"Se encontraron {len(result.data)} tickets:\n" + "\n".join(tickets_str)
+
+    elif nombre == "ver_ticket":
+        query = db.table("tickets").select(
+            "*, tramites_config(nombre), areas(nombre), partes(*), documentos(estado, doc_tipos_config(nombre, obligatorio))"
+        )
+        if args.get("ticket_id"):
+            query = query.eq("id", args["ticket_id"])
+        elif args.get("numero_ticket"):
+            query = query.eq("numero", args["numero_ticket"])
+        result = query.single().execute()
+        if not result.data:
+            return "Ticket no encontrado."
+        t = result.data
+        docs = t.get("documentos", [])
+        pendientes = [d for d in docs if d["estado"] == "pendiente" and d.get("doc_tipos_config", {}).get("obligatorio")]
+        rechazados = [d for d in docs if d["estado"] == "rechazado"]
+        validados  = [d for d in docs if d["estado"] == "validado"]
+        return (
+            f"**Ticket {t['numero']}**\n"
+            f"- Trámite: {t.get('tramites_config', {}).get('nombre')}\n"
+            f"- Estado: {t['estado']}\n"
+            f"- Área: {t.get('areas', {}).get('nombre')}\n"
+            f"- Canal: {t['canal']}\n"
+            f"- Partes: {', '.join([p['nombre_completo'] for p in (t.get('partes') or []) if p.get('nombre_completo')])}\n"
+            f"- Documentos: {len(validados)} validados, {len(pendientes)} pendientes, {len(rechazados)} rechazados"
+        )
+
+    elif nombre == "crear_ticket":
+        # Buscar trámite
+        tramite = db.table("tramites_config").select("id, nombre, sla_dias_total, area_id_default").eq(
+            "slug", args["tramite_slug"]
+        ).single().execute()
+
+        if not tramite.data:
+            # Buscar por nombre similar
+            tramite = db.table("tramites_config").select("id, nombre, sla_dias_total, area_id_default").ilike(
+                "nombre", f"%{args['tramite_slug']}%"
+            ).single().execute()
+
+        if not tramite.data:
+            return f"No se encontró el trámite '{args['tramite_slug']}'. Verifica el slug o nombre."
+
+        t = tramite.data
+
+        # Generar número de ticket
+        count = db.table("tickets").select("id", count="exact").execute()
+        numero = f"N3-{datetime.now().year}-{str((count.count or 0) + 1).zfill(3)}"
+
+        # Fecha SLA
+        sla_vence = (datetime.now() + timedelta(days=t.get("sla_dias_total", 15))).isoformat()
+
+        import uuid
+        ticket_result = db.table("tickets").insert({
+            "numero":       numero,
+            "tramite_id":   t["id"],
+            "area_id":      t.get("area_id_default"),
+            "estado":       "asignado",
+            "canal":        args.get("canal", "front_desk"),
+            "sla_vence_at": sla_vence,
+            "upload_token": str(uuid.uuid4()),
+            "upload_token_activo": True,
+        }).execute()
+
+        if not ticket_result.data:
+            return "Error al crear el ticket."
+
+        ticket_id = ticket_result.data[0]["id"]
+
+        # Insertar parte principal
+        db.table("partes").insert({
+            "ticket_id":       ticket_id,
+            "rol":             "solicitante",
+            "nombre_completo": args.get("nombre_cliente", ""),
+            "telefono":        args.get("telefono", ""),
+            "email":           args.get("email", ""),
+            "orden":           1,
+        }).execute()
+
+        # Registrar evento
+        db.table("ticket_eventos").insert({
+            "ticket_id":   ticket_id,
+            "tipo":        "creacion",
+            "descripcion": f"Ticket creado por Notaría AI — {t['nombre']} para {args.get('nombre_cliente')}",
+        }).execute()
+
+        return (
+        f"✅ Ticket **{numero}** creado exitosamente.\n"
+        f"- Trámite: {t['nombre']}\n"
+        f"- Cliente: {args.get('nombre_cliente')}\n"
+        f"- Canal: {args.get('canal')}\n"
+        f"- SLA: {t.get('sla_dias_total', 15)} días hábiles\n"
+        f"- ID: {ticket_id}"
+    )
+
+    elif nombre == "asignar_ticket":
+        areas = db.table("areas").select("id, nombre").ilike("nombre", f"%{args['area_nombre']}%").execute()
+        if not areas.data:
+            return f"No se encontró el área '{args['area_nombre']}'."
+        area = areas.data[0]
+        db.table("tickets").update({"area_id": area["id"], "estado": "asignado"}).eq("id", args["ticket_id"]).execute()
+        db.table("ticket_eventos").insert({
+            "ticket_id":   args["ticket_id"],
+            "tipo":        "reasignacion",
+            "descripcion": f"Notaría AI asignó el ticket al área {area['nombre']}",
+        }).execute()
+        return f"✅ Ticket asignado al área **{area['nombre']}** y estado actualizado a *asignado*."
+
+    elif nombre == "enviar_whatsapp_cliente":
+        ticket = db.table("tickets").select("partes(telefono, nombre_completo)").eq("id", args["ticket_id"]).single().execute()
+        if not ticket.data:
+            return "Ticket no encontrado."
+        partes = ticket.data.get("partes", [])
+        telefono = next((p["telefono"] for p in partes if p.get("telefono")), None)
+        if not telefono:
+            return "El cliente no tiene teléfono registrado."
+        from services.twilio_service import enviar_whatsapp
+        await enviar_whatsapp(telefono, args["mensaje"])
+        db.table("ticket_eventos").insert({
+            "ticket_id":   args["ticket_id"],
+            "tipo":        "wa_enviado",
+            "descripcion": f"Notaría AI envió WA: {args['mensaje'][:80]}...",
+        }).execute()
+        return f"✅ WhatsApp enviado a {partes[0].get('nombre_completo', telefono)}: \"{args['mensaje'][:60]}...\""
+
+    elif nombre == "enviar_notificacion_interna":
+        areas = db.table("areas").select("id").ilike("nombre", f"%{args['area_nombre']}%").execute()
+        usuarios = db.table("usuarios_sistema").select("id").execute()
+        if areas.data:
+            usuarios = db.table("usuarios_sistema").select("id").eq("area_id", areas.data[0]["id"]).execute()
+        notifs = [{"usuario_id": u["id"], "tipo": "info", "titulo": args["titulo"], "descripcion": args["descripcion"], "ticket_id": args.get("ticket_id")} for u in (usuarios.data or [])]
+        if notifs:
+            db.table("notificaciones").insert(notifs).execute()
+        return f"✅ Notificación enviada a {len(notifs)} usuario(s) del área **{args['area_nombre']}**."
+
+    elif nombre == "generar_link_carga":
+        import uuid
+        token = str(uuid.uuid4())
+        db.table("tickets").update({"upload_token": token, "upload_token_activo": True}).eq("id", args["ticket_id"]).execute()
+        base_url = os.getenv("FRONTEND_URL", "https://notaria-frontend-three.vercel.app")
+        link = f"{base_url}/upload/{token}"
+        return f"✅ Link de carga generado:\n{link}\n\nComparte este enlace con el cliente para que suba sus documentos."
+
+    elif nombre == "revisar_expediente":
+        docs = db.table("documentos").select("estado, doc_tipos_config(nombre, obligatorio)").eq("ticket_id", args["ticket_id"]).execute()
+        if not docs.data:
+            return "No se encontraron documentos en este expediente."
+        pendientes = [d["doc_tipos_config"]["nombre"] for d in docs.data if d["estado"] == "pendiente" and d.get("doc_tipos_config", {}).get("obligatorio")]
+        rechazados = [d["doc_tipos_config"]["nombre"] for d in docs.data if d["estado"] == "rechazado"]
+        validados  = [d for d in docs.data if d["estado"] == "validado"]
+        opcionales = [d["doc_tipos_config"]["nombre"] for d in docs.data if d["estado"] == "pendiente" and not d.get("doc_tipos_config", {}).get("obligatorio")]
+        resumen = f"**Expediente: {len(validados)}/{len(docs.data)} documentos validados**\n"
+        if pendientes:
+            resumen += f"\n❌ **Obligatorios faltantes ({len(pendientes)}):**\n" + "\n".join([f"- {d}" for d in pendientes])
+        if rechazados:
+            resumen += f"\n⚠️ **Rechazados por IA ({len(rechazados)}):**\n" + "\n".join([f"- {d}" for d in rechazados])
+        if opcionales:
+            resumen += f"\n📋 **Opcionales pendientes ({len(opcionales)}):**\n" + "\n".join([f"- {d}" for d in opcionales])
+        if not pendientes and not rechazados:
+            resumen += "\n✅ **Expediente completo** — listo para continuar."
+        return resumen
+
+    elif nombre == "buscar_cliente":
+        query = db.table("partes").select("nombre_completo, rfc, curp, telefono, email, tickets(numero, estado, tramites_config(nombre))")
+        if args.get("nombre"):
+            query = query.ilike("nombre_completo", f"%{args['nombre']}%")
+        if args.get("rfc"):
+            query = query.ilike("rfc", f"%{args['rfc']}%")
+        if args.get("curp"):
+            query = query.ilike("curp", f"%{args['curp']}%")
+        result = query.limit(10).execute()
+        if not result.data:
+            return "No se encontraron clientes con esos datos."
+        clientes = []
+        for p in result.data:
+            ticket = p.get("tickets", {})
+            clientes.append(
+                f"• **{p['nombre_completo']}** — RFC: {p.get('rfc') or 'N/A'} — "
+                f"Ticket: {ticket.get('numero') if ticket else 'N/A'} "
+                f"({ticket.get('tramites_config', {}).get('nombre') if ticket else ''}) "
+                f"— Estado: {ticket.get('estado') if ticket else 'N/A'}"
+            )
+        return f"Se encontraron {len(result.data)} resultado(s):\n" + "\n".join(clientes)
+
+    return f"Función '{nombre}' no reconocida."
+
+
+# ─── Chat principal ──────────────────────────────────────────────────────────
+
+async def get_contexto_bd() -> str:
+    try:
+        db = get_db()
+        tickets = db.table("tickets").select("estado, tramites_config(nombre)").in_(
+            "estado", ["nuevo", "asignado", "folio_dba"]
+        ).execute()
+        estados: dict = {}
+        tramites_activos: dict = {}
+        for t in (tickets.data or []):
+            e = t["estado"]
+            estados[e] = estados.get(e, 0) + 1
+            nombre = t.get("tramites_config", {}).get("nombre", "")
+            if nombre:
+                tramites_activos[nombre] = tramites_activos.get(nombre, 0) + 1
+        top = sorted(tramites_activos.items(), key=lambda x: x[1], reverse=True)[:5]
+        return (
+            f"## Estado actual\n"
+            f"- Tickets nuevos: {estados.get('nuevo', 0)}\n"
+            f"- Asignados: {estados.get('asignado', 0)}\n"
+            f"- Folio DBA: {estados.get('folio_dba', 0)}\n"
+            f"- Total activos: {sum(estados.values())}\n\n"
+            f"## Trámites más activos\n" +
+            "\n".join([f"- {n}: {c}" for n, c in top])
+        )
+    except Exception as e:
+        print(f">>> Error contexto BD: {e}")
+        return ""
+
 
 async def chat_notaria_ai(
     mensaje: str,
     historial: list,
     contexto_ticket: dict = None,
-) -> str:
+    imagenes: list = None,
+) -> dict:
     client   = get_ai_client()
     messages = [{"role": "system", "content": SYSTEM_PROMPT}]
 
+    if len(historial) == 0:
+        ctx_bd = await get_contexto_bd()
+        if ctx_bd:
+            messages.append({"role": "system", "content": f"Contexto actual:\n{ctx_bd}"})
+
     if contexto_ticket:
-        messages.append({
-            "role":    "system",
-            "content": f"Contexto del ticket activo: {contexto_ticket}"
-        })
+        messages.append({"role": "system", "content": (
+            f"Ticket activo:\n"
+            f"- Número: {contexto_ticket.get('numero')}\n"
+            f"- Trámite: {contexto_ticket.get('tramite')}\n"
+            f"- Estado: {contexto_ticket.get('estado')}\n"
+            f"- Área: {contexto_ticket.get('area')}\n"
+            f"- Partes: {', '.join(contexto_ticket.get('partes', []))}\n"
+            f"- Docs pendientes: {', '.join(contexto_ticket.get('documentos_pendientes', [])) or 'ninguno'}\n"
+            f"- Docs rechazados: {', '.join(contexto_ticket.get('documentos_rechazados', [])) or 'ninguno'}"
+        )})
 
-    messages += historial[-10:]
-    messages.append({"role": "user", "content": mensaje})
+    messages += historial[-12:]
 
+    if imagenes and len(imagenes) > 0:
+        content: list = [{"type": "text", "text": mensaje}]
+        for img in imagenes:
+            content.append({"type": "image_url", "image_url": {"url": f"data:{img['mime_type']};base64,{img['data']}", "detail": "high"}})
+        messages.append({"role": "user", "content": content})
+    else:
+        messages.append({"role": "user", "content": mensaje})
+
+    # Primera llamada con tools disponibles
     response = client.chat.completions.create(
         model=os.getenv("AZURE_OPENAI_DEPLOYMENT", "notaria-ai"),
         messages=messages,
-        max_tokens=1000,
-        temperature=0.3,
+        tools=TOOLS,
+        tool_choice="auto",
+        max_tokens=2000,
+        temperature=0.2,
     )
 
-    return response.choices[0].message.content
+    msg        = response.choices[0].message
+    acciones   = []
+
+    # Si la IA quiere ejecutar funciones
+    if msg.tool_calls:
+        messages.append(msg)
+        for tool_call in msg.tool_calls:
+            nombre = tool_call.function.name
+            args   = json.loads(tool_call.function.arguments)
+            print(f">>> Ejecutando función: {nombre} con args: {args}")
+            resultado = await ejecutar_funcion(nombre, args)
+            acciones.append({"nombre": nombre, "args": args, "resultado": resultado})
+            messages.append({
+                "role":         "tool",
+                "tool_call_id": tool_call.id,
+                "content":      resultado,
+            })
+
+        # Segunda llamada para que la IA formule respuesta con los resultados
+        response2 = client.chat.completions.create(
+            model=os.getenv("AZURE_OPENAI_DEPLOYMENT", "notaria-ai"),
+            messages=messages,
+            max_tokens=2000,
+            temperature=0.2,
+        )
+        respuesta = response2.choices[0].message.content
+    else:
+        respuesta = msg.content
+
+    return {"respuesta": respuesta, "acciones": acciones}
 
 
 async def get_contexto_ticket(ticket_id: str) -> dict | None:
@@ -73,30 +531,26 @@ async def get_contexto_ticket(ticket_id: str) -> dict | None:
             documentos (estado, doc_tipos_config(nombre, obligatorio)),
             ticket_preguntas (pregunta, respuesta)
         """).eq("id", ticket_id).single().execute()
-
         if not ticket.data:
             return None
-
         t         = ticket.data
         partes    = t.get("partes", [])
         docs      = t.get("documentos", [])
         preguntas = t.get("ticket_preguntas", [])
-
         docs_pendientes = [d for d in docs if d["estado"] == "pendiente" and d.get("doc_tipos_config", {}).get("obligatorio")]
         docs_rechazados = [d for d in docs if d["estado"] == "rechazado"]
         docs_validados  = [d for d in docs if d["estado"] == "validado"]
-
         return {
-            "numero":                 t["numero"],
-            "estado":                 t["estado"],
-            "tramite":                t.get("tramites_config", {}).get("nombre", ""),
-            "area":                   t.get("areas", {}).get("nombre", ""),
-            "partes":                 [f"{p['rol']}: {p['nombre_completo']}" for p in partes],
-            "documentos_pendientes":  [d["doc_tipos_config"]["nombre"] for d in docs_pendientes if d.get("doc_tipos_config")],
-            "documentos_rechazados":  [d["doc_tipos_config"]["nombre"] for d in docs_rechazados if d.get("doc_tipos_config")],
-            "documentos_validados":   len(docs_validados),
-            "total_documentos":       len(docs),
-            "preguntas_respondidas":  [f"{p['pregunta']}: {p['respuesta']}" for p in preguntas if p.get("respuesta")],
+            "numero":                t["numero"],
+            "estado":                t["estado"],
+            "tramite":               t.get("tramites_config", {}).get("nombre", ""),
+            "area":                  t.get("areas", {}).get("nombre", ""),
+            "partes":                [f"{p['rol']}: {p['nombre_completo']}" for p in partes],
+            "documentos_pendientes": [d["doc_tipos_config"]["nombre"] for d in docs_pendientes if d.get("doc_tipos_config")],
+            "documentos_rechazados": [d["doc_tipos_config"]["nombre"] for d in docs_rechazados if d.get("doc_tipos_config")],
+            "documentos_validados":  len(docs_validados),
+            "total_documentos":      len(docs),
+            "preguntas_respondidas": [f"{p['pregunta']}: {p['respuesta']}" for p in preguntas if p.get("respuesta")],
         }
     except Exception as e:
         print(f">>> Error obteniendo contexto: {e}")

@@ -6,44 +6,50 @@ from services.supabase_client import get_db
 
 router = APIRouter()
 
+class ImagenPayload(BaseModel):
+    data:      str
+    mime_type: str
+
 class MensajeRequest(BaseModel):
-    mensaje:          str
-    historial:        list = []
-    ticket_id:        Optional[str] = None
-    conversacion_id:  Optional[str] = None
-    usuario_id:       Optional[str] = None
+    mensaje:         str
+    historial:       list = []
+    ticket_id:       Optional[str] = None
+    conversacion_id: Optional[str] = None
+    usuario_id:      Optional[str] = None
+    imagenes:        Optional[list[ImagenPayload]] = None
 
 @router.post("/mensaje")
 async def enviar_mensaje(payload: MensajeRequest):
-    if not payload.mensaje.strip():
+    if not payload.mensaje.strip() and not payload.imagenes:
         raise HTTPException(400, "El mensaje no puede estar vacío")
 
     db       = get_db()
     contexto = await get_contexto_ticket(payload.ticket_id) if payload.ticket_id else None
+    imagenes = [i.dict() for i in payload.imagenes] if payload.imagenes else None
 
     try:
-        respuesta = await chat_notaria_ai(
-            mensaje=payload.mensaje,
+        resultado = await chat_notaria_ai(
+            mensaje=payload.mensaje or "Analiza esta imagen",
             historial=payload.historial,
             contexto_ticket=contexto,
+            imagenes=imagenes,
         )
+        respuesta = resultado["respuesta"]
+        acciones  = resultado.get("acciones", [])
     except Exception as e:
         raise HTTPException(500, f"Error al procesar: {str(e)}")
 
-    # Guardar en BD si hay conversacion_id
     if payload.conversacion_id:
         try:
             db.table("chat_mensajes").insert([
-                { "conversacion_id": payload.conversacion_id, "role": "user",      "content": payload.mensaje  },
-                { "conversacion_id": payload.conversacion_id, "role": "assistant", "content": respuesta        },
+                {"conversacion_id": payload.conversacion_id, "role": "user",      "content": payload.mensaje or "📎 Archivo adjunto"},
+                {"conversacion_id": payload.conversacion_id, "role": "assistant", "content": respuesta},
             ]).execute()
-            db.table("chat_conversaciones").update({
-                "updated_at": "now()",
-            }).eq("id", payload.conversacion_id).execute()
+            db.table("chat_conversaciones").update({"updated_at": "now()"}).eq("id", payload.conversacion_id).execute()
         except Exception as e:
-            print(f">>> Error guardando mensajes: {e}")
+            print(f">>> Error guardando: {e}")
 
-    return {"respuesta": respuesta, "contexto": contexto}
+    return {"respuesta": respuesta, "contexto": contexto, "acciones": acciones}
 
 
 @router.post("/conversacion")
@@ -62,9 +68,14 @@ async def crear_conversacion(payload: dict):
 @router.patch("/conversacion/{conv_id}")
 async def actualizar_titulo(conv_id: str, payload: dict):
     db = get_db()
-    db.table("chat_conversaciones").update({
-        "titulo": payload.get("titulo")
-    }).eq("id", conv_id).execute()
+    db.table("chat_conversaciones").update({ "titulo": payload.get("titulo") }).eq("id", conv_id).execute()
+    return {"ok": True}
+
+
+@router.patch("/conversacion/{conv_id}/fijar")
+async def fijar_conversacion(conv_id: str, payload: dict):
+    db = get_db()
+    db.table("chat_conversaciones").update({ "fijada": payload.get("fijada", True) }).eq("id", conv_id).execute()
     return {"ok": True}
 
 
@@ -95,12 +106,3 @@ async def listar_mensajes(conv_id: str):
     except Exception as e:
         print(f">>> Error mensajes: {e}")
         raise HTTPException(500, str(e))
-    
-
-@router.patch("/conversacion/{conv_id}/fijar")
-async def fijar_conversacion(conv_id: str, payload: dict):
-    db = get_db()
-    db.table("chat_conversaciones").update({
-        "fijada": payload.get("fijada", True)
-    }).eq("id", conv_id).execute()
-    return {"ok": True}
