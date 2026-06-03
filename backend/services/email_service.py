@@ -15,7 +15,7 @@ async def send_nuevo_ticket(
 ):
     try:
         resend.Emails.send({
-            "from":    "Notaría No. 3 <onboarding@resend.dev>",
+            "from":    "Notaría No. 3 <notificaciones@notaria3.com>",
             "to":      [destinatario_email],
             "subject": f"📋 Nueva solicitud — {ticket_numero}",
             "html":    f"""
@@ -65,7 +65,7 @@ async def send_nuevo_ticket(
         <label>Canal de entrada</label>
         <value>{canal}</value>
       </div>
-      <a href="https://notaria-frontend-three.vercel.app/tickets/{ticket_id}" class="btn">
+      <a href="https://crm.notaria3.com/tickets/{ticket_id}" class="btn">
         Ver ticket →
       </a>
     </div>
@@ -103,7 +103,7 @@ async def send_cambio_estado(
 
     try:
         resend.Emails.send({
-            "from":    "Notaría No. 3 <onboarding@resend.dev>",
+            "from":    "Notaría No. 3 <notificaciones@notaria3.com>",
             "to":      [destinatario_email],
             "subject": f"🔄 Ticket {ticket_numero} — {estado_label}",
             "html":    f"""
@@ -144,7 +144,7 @@ async def send_cambio_estado(
         <label>Nuevo estado</label>
         <value style="font-size:13px;color:#111;font-weight:700">{estado_label}</value>
       </div>
-      <a href="https://notaria-frontend-three.vercel.app/tickets/{ticket_id}" class="btn">
+      <a href="https://crm.notaria3.com/tickets/{ticket_id}" class="btn">
         Ver ticket →
       </a>
     </div>
