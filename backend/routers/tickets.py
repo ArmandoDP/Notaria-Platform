@@ -82,26 +82,44 @@ async def crear_ticket(payload: TicketCreate):
     ticket = ticket_result.data[0]
     ticket_id = ticket["id"]
 
-    # Insertar partes
+    # Obtener todas las partes requeridas por el trámite
+    tramite_completo = db.table("tramites_config").select(
+        "requiere_partes"
+    ).eq("id", payload.tramite_id).single().execute()
+
+    partes_config = tramite_completo.data.get("requiere_partes", []) if tramite_completo.data else []
+
+    # Crear mapa de partes llenadas por el usuario
+    partes_payload_map = {p.rol: p for p in payload.partes}
+
+    # Insertar TODAS las partes del trámite — llenadas o vacías
     partes_insertadas = []
-    for parte in payload.partes:
+    for i, pc in enumerate(partes_config):
+        rol = pc.get("rol")
+        if not rol or rol in ("empresa", "inmueble", "operacion"):
+            continue
+
+        # Si el usuario llenó esta parte, usar sus datos; si no, insertar vacía
+        parte = partes_payload_map.get(rol)
+
         parte_result = db.table("partes").insert({
-            "ticket_id":        ticket_id,
-            "rol":              parte.rol,
-            "nombre_completo":  parte.nombre_completo,
-            "curp":             parte.curp,
-            "rfc":              parte.rfc,
-            "telefono":         parte.telefono,
-            "email":            parte.email,
-            "es_persona_moral": parte.es_persona_moral,
-            "es_extranjero":    getattr(parte, 'es_extranjero', False),
-            "pasaporte":        getattr(parte, 'pasaporte', None),
-            "residencia":       getattr(parte, 'residencia', None),
-            "datos_adicionales": parte.datos_adicionales,
-            "orden":            parte.orden,
+            "ticket_id":         ticket_id,
+            "rol":               rol,
+            "nombre_completo":   parte.nombre_completo   if parte else "",
+            "curp":              parte.curp               if parte else "",
+            "rfc":               parte.rfc                if parte else "",
+            "telefono":          parte.telefono           if parte else "",
+            "email":             parte.email              if parte else "",
+            "es_persona_moral":  parte.es_persona_moral  if parte else pc.get("es_pm", False),
+            "es_extranjero":     getattr(parte, 'es_extranjero', False) if parte else False,
+            "pasaporte":         getattr(parte, 'pasaporte', None) if parte else None,
+            "residencia":        getattr(parte, 'residencia', None) if parte else None,
+            "datos_adicionales": parte.datos_adicionales if parte else {},
+            "orden":             i,
             "upload_token":        str(uuid.uuid4()),
             "upload_token_activo": True,
         }).execute()
+
         if parte_result.data:
             partes_insertadas.append(parte_result.data[0])
 
