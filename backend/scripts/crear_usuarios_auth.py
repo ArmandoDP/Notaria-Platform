@@ -64,6 +64,7 @@ usuarios = [
     "arturo@mark-rev.net",
     "armandoshk1@gmail.com",
     "armando@mark-rev.net",
+    "arturo@himkt.net",
 ]
 
 for email in usuarios:

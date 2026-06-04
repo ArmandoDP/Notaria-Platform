@@ -439,6 +439,28 @@ async def get_contexto_bd() -> str:
         print(f">>> Error contexto BD: {e}")
         return ""
 
+async def extraer_texto_pdf(pdf_base64: str) -> str:
+    """Usa Azure Document Intelligence para extraer texto de un PDF"""
+    import base64
+    from services.azure_ocr import get_ocr_client
+    from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
+    try:
+        cliente   = get_ocr_client()
+        pdf_bytes = base64.b64decode(pdf_base64)
+        poller    = cliente.begin_analyze_document(
+            "prebuilt-read",
+            AnalyzeDocumentRequest(bytes_source=pdf_bytes)
+        )
+        result = poller.result()
+        texto  = ""
+        if result.pages:
+            for page in result.pages:
+                if page.lines:
+                    texto += " ".join([l.content for l in page.lines]) + "\n"
+        return texto[:8000]
+    except Exception as e:
+        print(f">>> Error extrayendo PDF: {e}")
+        return ""
 
 async def chat_notaria_ai(
     mensaje: str,
@@ -471,7 +493,26 @@ async def chat_notaria_ai(
     if imagenes and len(imagenes) > 0:
         content: list = [{"type": "text", "text": mensaje}]
         for img in imagenes:
-            content.append({"type": "image_url", "image_url": {"url": f"data:{img['mime_type']};base64,{img['data']}", "detail": "high"}})
+            if img['mime_type'].startswith('image/'):
+                content.append({
+                    "type": "image_url",
+                    "image_url": {
+                        "url":    f"data:{img['mime_type']};base64,{img['data']}",
+                        "detail": "high"
+                    }
+                })
+            elif img['mime_type'] == 'application/pdf':
+                texto_pdf = await extraer_texto_pdf(img['data'])
+                if texto_pdf:
+                    content.append({
+                        "type": "text",
+                        "text": f"\n\n[Contenido del PDF adjunto]:\n{texto_pdf}"
+                    })
+                else:
+                    content.append({
+                        "type": "text",
+                        "text": "\n\n[Se adjuntó un PDF pero no se pudo extraer el contenido. Pídele al usuario que suba una imagen del documento.]"
+                    })
         messages.append({"role": "user", "content": content})
     else:
         messages.append({"role": "user", "content": mensaje})

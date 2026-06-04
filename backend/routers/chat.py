@@ -37,6 +37,8 @@ async def enviar_mensaje(payload: MensajeRequest):
         respuesta = resultado["respuesta"]
         acciones  = resultado.get("acciones", [])
     except Exception as e:
+        import traceback
+        print(f">>> ERROR COMPLETO: {traceback.format_exc()}")
         raise HTTPException(500, f"Error al procesar: {str(e)}")
 
     if payload.conversacion_id:
