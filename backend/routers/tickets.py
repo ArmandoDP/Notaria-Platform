@@ -88,6 +88,10 @@ async def crear_ticket(payload: TicketCreate):
     ).eq("id", payload.tramite_id).single().execute()
 
     partes_config = tramite_completo.data.get("requiere_partes", []) if tramite_completo.data else []
+    
+    # Si el trámite no tiene requiere_partes configurado, usar las partes del payload directamente
+    if not partes_config and payload.partes:
+        partes_config = [{"rol": p.rol} for p in payload.partes]
 
     # Crear mapa de partes llenadas por el usuario
     partes_payload_map = {p.rol: p for p in payload.partes}
@@ -123,10 +127,10 @@ async def crear_ticket(payload: TicketCreate):
         if parte_result.data:
             partes_insertadas.append(parte_result.data[0])
 
-    # Insertar checklist de documentos
+    # Traer docs activos O con activo null (recién creados sin el campo seteado)
     doc_tipos = db.table("doc_tipos_config").select(
         "id, para_rol"
-    ).eq("tramite_id", payload.tramite_id).eq("activo", True).execute()
+    ).eq("tramite_id", payload.tramite_id).neq("activo", False).execute()
 
     # Crear mapa rol → parte_id
     rol_a_parte_id: dict = {}
