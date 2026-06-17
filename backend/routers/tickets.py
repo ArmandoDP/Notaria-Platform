@@ -168,10 +168,11 @@ async def crear_ticket(payload: TicketCreate):
             print(f">>> Desde: {os.getenv('TWILIO_WHATSAPP_FROM')}")
 
             resultado = await send_wa_confirmacion(
-            telefono=tel,
-            nombre=primer_nombre,
-            tramite=tramite.data["nombre"],
-            numero_ticket=ticket["numero"],
+                telefono      = tel,
+                nombre        = primer_nombre,
+                tramite       = tramite.data["nombre"],
+                numero_ticket = ticket["numero"],
+                area_nombre   = area_data.data["nombre"] if area_data.data else None,
             )
             print(f">>> Resultado WA: {resultado}")
 

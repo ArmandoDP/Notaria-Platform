@@ -108,3 +108,45 @@ async def listar_mensajes(conv_id: str):
     except Exception as e:
         print(f">>> Error mensajes: {e}")
         raise HTTPException(500, str(e))
+    
+# @router.post("/analizar-folios")
+# async def analizar_folios(request: Request):
+#     data     = await request.json()
+#     query    = data.get("query", "")
+#     tipo     = data.get("tipo", "todos")
+#     resultados = data.get("resultados", [])
+
+#     from services.notaria_ai import get_ai_client
+#     client = get_ai_client()
+
+#     resumen_texto = "\n".join([
+#         f"- Expediente {r['numero']}: {r['tramite']} | Estado: {r['estado']} | Área: {r['area']} | "
+#         f"Cliente(s): {r['clientes']} | Folio DBA: {r['folio_dba']} | Folio Escritura: {r['folio_esc']} | Creado: {r['fecha']}"
+#         for r in resultados
+#     ])
+
+#     response = client.chat.completions.create(
+#         model=os.getenv("AZURE_OPENAI_DEPLOYMENT", "notaria-ai"),
+#         messages=[{
+#             "role": "system",
+#             "content": "Eres el asistente de Inteligencia Artificial de la Notaría Pública No. 3 de Celaya, Guanajuato. Eres experto en derecho notarial mexicano."
+#         }, {
+#             "role": "user",
+#             "content": f"""Se realizó una búsqueda con el término "{query}" (tipo: {tipo}) y se encontraron {len(resultados)} expediente(s):
+
+# {resumen_texto}
+
+# Proporciona un análisis profesional y detallado en español que incluya:
+# 1. Resumen de los expedientes encontrados y su contexto notarial
+# 2. Estado actual de cada expediente y qué significa en el proceso
+# 3. Si hay folios DBA o escritura vinculados, explica su importancia
+# 4. Alertas o recomendaciones si algún expediente requiere atención
+# 5. Próximos pasos sugeridos
+
+# Sé muy profesional, usa terminología notarial apropiada. Máximo 4 párrafos, sin listas con guiones."""
+#         }],
+#         max_tokens=1000,
+#         temperature=0.3,
+#     )
+
+#     return { "resumen": response.choices[0].message.content }

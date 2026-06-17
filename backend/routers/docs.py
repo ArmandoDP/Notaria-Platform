@@ -1,6 +1,8 @@
+import os
 import zipfile
 import io
 import asyncio
+import uuid
 
 from typing import Optional
 from fastapi.responses import StreamingResponse
@@ -297,3 +299,40 @@ async def upload_por_parte(
         parte_id=parte["id"],
         archivo=archivo,
     )
+
+@router.post("/upload-observacion")
+async def upload_observacion(
+    archivo:        UploadFile = File(...),
+    observacion_id: str        = Form(...),
+    ticket_id:      str        = Form(...),
+):
+    db = get_db()
+    
+    try:
+        # Subir a Azure Blob
+        contenido  = await archivo.read()
+        ext        = archivo.filename.split('.')[-1] if '.' in archivo.filename else 'bin'
+        timestamp  = datetime.now().strftime('%Y%m%d_%H%M%S')
+        blob_name  = f"{ticket_id}/observaciones/{observacion_id}/{timestamp}_{uuid.uuid4().hex[:8]}.{ext}"
+        
+        connect_str = os.getenv("AZURE_STORAGE_CONNECTION_STRING")
+        container   = os.getenv("AZURE_STORAGE_CONTAINER", "notaria-docs")
+        
+        from azure.storage.blob import BlobServiceClient
+        blob_client = BlobServiceClient.from_connection_string(connect_str)
+        blob        = blob_client.get_blob_client(container=container, blob=blob_name)
+        blob.upload_blob(contenido, overwrite=True)
+        
+        url = f"https://{blob_client.account_name}.blob.core.windows.net/{container}/{blob_name}"
+        
+        # Actualizar observación con la URL
+        db.table("observaciones").update({
+            "archivo_url":    url,
+            "archivo_nombre": archivo.filename,
+        }).eq("id", observacion_id).execute()
+        
+        return { "url": url, "nombre": archivo.filename }
+        
+    except Exception as e:
+        print(f">>> Error subiendo archivo de observación: {e}")
+        raise HTTPException(500, f"Error al subir archivo: {str(e)}")

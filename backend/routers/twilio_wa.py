@@ -15,25 +15,41 @@ class RecordatorioRequest(BaseModel):
 
 @router.post("/recordatorio")
 async def enviar_recordatorio(payload: RecordatorioRequest):
-    db = get_db()
-    ticket = db.table("tickets").select("numero, tramites_config(nombre)").eq("id", payload.ticket_id).single().execute()
+    db     = get_db()
+    ticket = db.table("tickets").select(
+        "numero, tramites_config(nombre), areas(nombre)"
+    ).eq("id", payload.ticket_id).single().execute()
+    
     if not ticket.data:
         raise HTTPException(404, "Ticket no encontrado")
-    partes = db.table("partes").select("nombre_completo, telefono").eq("ticket_id", payload.ticket_id).not_.is_("telefono", "null").order("orden").limit(1).execute()
+    
+    partes = db.table("partes").select(
+        "nombre_completo, telefono"
+    ).eq("ticket_id", payload.ticket_id).not_.is_("telefono", "null").order("orden").limit(1).execute()
+    
     if not partes.data or not partes.data[0].get("telefono"):
         raise HTTPException(400, "No hay número de teléfono en este ticket")
-    parte = partes.data[0]
+    
+    parte       = partes.data[0]
+    area_nombre = ticket.data.get("areas", {}).get("nombre") if ticket.data.get("areas") else None
+    tramite     = ticket.data.get("tramites_config", {}).get("nombre", "") if ticket.data.get("tramites_config") else ""
+
+    from services.twilio_service import send_wa_recordatorio
     await send_wa_recordatorio(
-        telefono=parte["telefono"],
-        nombre=parte["nombre_completo"] or "Cliente",
-        numero_ticket=ticket.data["numero"],
-        mensaje_extra=payload.mensaje_personalizado,
+        telefono      = parte["telefono"],
+        nombre        = parte["nombre_completo"] or "Cliente",
+        numero_ticket = ticket.data["numero"],
+        tramite       = tramite,
+        area_nombre   = area_nombre,
+        mensaje_extra = payload.mensaje_personalizado,
     )
+    
     db.table("ticket_eventos").insert({
         "ticket_id":   payload.ticket_id,
         "tipo":        "wa_enviado",
         "descripcion": f"Recordatorio WA enviado a {parte['telefono']}",
     }).execute()
+    
     return {"status": "enviado", "telefono": parte["telefono"]}
 
 
@@ -115,23 +131,22 @@ async def webhook_whatsapp(request: Request):
             print(f"Error guardando mensaje saliente: {e}")
 
     # Enviar via Twilio
-    from services.twilio_service import _get_client
-    client = _get_client()
-    if client and texto_respuesta:
-        try:
-            numero_from = os.getenv('TWILIO_WHATSAPP_FROM', '+14155238886')
-            if not numero_from.startswith('whatsapp:'):
-                numero_from = f"whatsapp:{numero_from}"
-            client.messages.create(
-                from_=numero_from,
-                to=f"whatsapp:{from_number}",
-                body=texto_respuesta
-            )
-            print(f">>> WA enviado a {from_number}")
-        except Exception as e:
-            print(f">>> Error enviando WA: {e}")
+    # Enviar via TwiML — respuesta directa al mensaje entrante
+    twiml_response = ""
+    if texto_respuesta:
+        texto_escapado = (texto_respuesta
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("'", "&apos;")
+            .replace('"', "&quot;")
+        )
+        twiml_response = f"<Message>{texto_escapado}</Message>"
 
-    return Response(content="<?xml version='1.0'?><Response/>", media_type="application/xml")
+    return Response(
+        content=f"<?xml version='1.0' encoding='UTF-8'?><Response>{twiml_response}</Response>",
+        media_type="application/xml"
+    )
 
 
 @router.post("/enviar")
