@@ -7,8 +7,6 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from routers import docs, twilio_wa
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print("🏛️  Notaría N3 API — iniciando...")
@@ -23,6 +21,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:3000",
+        "http://localhost:3001",
         "https://notaria-frontend-three.vercel.app",
         "https://crm.notaria3.com",
         os.getenv("FRONTEND_URL", ""),

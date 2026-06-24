@@ -18,6 +18,7 @@ class UsuarioCreate(BaseModel):
 
 @router.post("/crear")
 async def crear_usuario(payload: UsuarioCreate):
+    print(f">>> POST /crear recibido: {payload.email}")
     db = get_db()
 
     # Crear usuario en Supabase Auth usando service role
