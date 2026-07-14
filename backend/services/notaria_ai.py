@@ -28,8 +28,15 @@ Apoyas al equipo interno — nunca a clientes externos. Eres experto en:
 - **Cuando ejecutes una acción**: confirma qué hiciste y sugiere qué sigue
 - Responde siempre en español
 
-## Cuando el usuario pide una acción
-Si el usuario pide crear un ticket, asignar, buscar, enviar mensaje o notificación — USA LAS FUNCIONES DISPONIBLES. No preguntes si quieres hacerlo, hazlo directamente y confirma.
+## Cuando el usuario pide una acción o dato
+Si el usuario pide estadísticas, reportes, usuarios activos, tiempos, documentos procesados, links de carga, análisis de SLA o cualquier dato de la notaría — USA LAS FUNCIONES DISPONIBLES. Tienes acceso COMPLETO a la base de datos de la notaría. NUNCA digas "no tengo acceso" — siempre ejecuta la función correspondiente y devuelve datos reales.
+
+Funciones disponibles para datos:
+- `obtener_estadisticas` → usuarios activos, trámites, documentos procesados, links de carga
+- `generar_reporte` → reporte completo de actividad por período
+- `analizar_sla` → SLA vencidos y en riesgo
+- `buscar_tickets` → buscar expedientes
+- `buscar_cliente` → buscar clientes en el sistema
 
 ## Áreas de la notaría
 - **Recepción** (Anaí): primer contacto, apertura de expedientes
@@ -188,6 +195,50 @@ TOOLS = [
                     "nombre": {"type": "string", "description": "Nombre del cliente"},
                     "rfc":    {"type": "string", "description": "RFC del cliente"},
                     "curp":   {"type": "string", "description": "CURP del cliente"},
+                },
+                "required": []
+            }
+        }
+    },
+    {
+    "type": "function",
+    "function": {
+        "name": "obtener_estadisticas",
+        "description": "Obtiene estadísticas completas de la notaría: usuarios más activos, tickets por período, tiempos promedio, trámites más solicitados, documentos procesados por IA, links de carga utilizados",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "periodo": {"type": "string", "enum": ["hoy", "semana", "mes", "trimestre", "todo"], "description": "Período de análisis"},
+                "tipo":    {"type": "string", "enum": ["general", "usuarios", "tramites", "documentos", "tiempos", "areas"], "description": "Tipo de estadística"},
+            },
+            "required": ["periodo"]
+        }
+    }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "generar_reporte",
+            "description": "Genera un reporte detallado de la actividad de la notaría en un período: tickets creados, cerrados, tiempos de resolución, productividad por área y usuario",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "periodo": {"type": "string", "enum": ["hoy", "semana", "mes", "trimestre"], "description": "Período del reporte"},
+                    "area":    {"type": "string", "description": "Filtrar por área específica (opcional)"},
+                },
+                "required": ["periodo"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "analizar_sla",
+            "description": "Analiza el cumplimiento de SLA — tickets vencidos, en riesgo, y tiempos promedio de resolución por trámite",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "periodo": {"type": "string", "enum": ["semana", "mes", "trimestre", "todo"], "description": "Período de análisis"},
                 },
                 "required": []
             }
@@ -405,6 +456,200 @@ async def ejecutar_funcion(nombre: str, args: dict) -> str:
                 f"— Estado: {ticket.get('estado') if ticket else 'N/A'}"
             )
         return f"Se encontraron {len(result.data)} resultado(s):\n" + "\n".join(clientes)
+
+    elif nombre == "obtener_estadisticas":
+        from datetime import datetime, timedelta
+        periodo = args.get("periodo", "mes")
+        tipo    = args.get("tipo", "general")
+        
+        ahora = datetime.utcnow()
+        if periodo == "hoy":
+            desde = ahora.replace(hour=0, minute=0, second=0).isoformat()
+        elif periodo == "semana":
+            desde = (ahora - timedelta(days=7)).isoformat()
+        elif periodo == "mes":
+            desde = (ahora - timedelta(days=30)).isoformat()
+        elif periodo == "trimestre":
+            desde = (ahora - timedelta(days=90)).isoformat()
+        else:
+            desde = "2020-01-01T00:00:00"
+
+        if tipo in ("general", "usuarios"):
+            # Usuarios más activos por eventos
+            eventos = db.table("ticket_eventos").select(
+                "usuario_id, usuarios_sistema(nombre, email, areas(nombre))"
+            ).gte("created_at", desde).not_.is_("usuario_id", "null").execute()
+            
+            conteo: dict = {}
+            nombres: dict = {}
+            for ev in (eventos.data or []):
+                uid = ev["usuario_id"]
+                conteo[uid] = conteo.get(uid, 0) + 1
+                us = ev.get("usuarios_sistema")
+                if us and uid not in nombres:
+                    area = us.get("areas", {})
+                    nombres[uid] = f"{us['nombre']} ({area.get('nombre', 'Sin área') if area else 'Sin área'})"
+            
+            top_usuarios = sorted(conteo.items(), key=lambda x: x[1], reverse=True)[:5]
+            usuarios_str = "\n".join([f"  {i+1}. {nombres.get(uid, uid)}: {cnt} acciones" for i, (uid, cnt) in enumerate(top_usuarios)])
+
+        if tipo in ("general", "tramites"):
+            # Trámites más solicitados
+            tickets_periodo = db.table("tickets").select(
+                "tramites_config(nombre), estado, created_at"
+            ).gte("created_at", desde).execute()
+            
+            tramites_count: dict = {}
+            estados_count: dict = {"nuevo": 0, "asignado": 0, "folio_dba": 0, "escritura_dba": 0, "cancelado": 0}
+            for t in (tickets_periodo.data or []):
+                nombre_t = t.get("tramites_config", {}).get("nombre", "Sin trámite") if t.get("tramites_config") else "Sin trámite"
+                tramites_count[nombre_t] = tramites_count.get(nombre_t, 0) + 1
+                est = t.get("estado", "")
+                if est in estados_count:
+                    estados_count[est] += 1
+            
+            top_tramites = sorted(tramites_count.items(), key=lambda x: x[1], reverse=True)[:5]
+            tramites_str = "\n".join([f"  {i+1}. {n}: {c} tickets" for i, (n, c) in enumerate(top_tramites)])
+            total_periodo = len(tickets_periodo.data or [])
+
+        if tipo in ("general", "documentos"):
+            # Documentos procesados por IA
+            docs = db.table("documentos").select("estado").gte("updated_at", desde).execute()
+            docs_data = docs.data or []
+            docs_validados  = len([d for d in docs_data if d["estado"] == "validado"])
+            docs_rechazados = len([d for d in docs_data if d["estado"] == "rechazado"])
+            docs_ocr        = len([d for d in docs_data if d["estado"] == "ocr_procesado"])
+            docs_recibidos  = len([d for d in docs_data if d["estado"] == "recibido"])
+            
+            # Links de carga utilizados
+            partes_con_docs = db.table("partes").select("ticket_id").gte("created_at", desde).execute()
+            links_usados = len(set([p["ticket_id"] for p in (partes_con_docs.data or [])]))
+
+        # Construir respuesta según tipo
+        if tipo == "usuarios":
+            return f"**Usuarios más activos ({periodo}):**\n{usuarios_str or 'Sin datos'}"
+        
+        elif tipo == "tramites":
+            return (
+                f"**Trámites más solicitados ({periodo}):**\n{tramites_str or 'Sin datos'}\n\n"
+                f"**Total tickets creados:** {total_periodo}\n"
+                f"**Por estado:** Nuevos: {estados_count['nuevo']} | Asignados: {estados_count['asignado']} | "
+                f"Folio DBA: {estados_count['folio_dba']} | Escritura: {estados_count['escritura_dba']} | Cancelados: {estados_count['cancelado']}"
+            )
+        
+        elif tipo == "documentos":
+            return (
+                f"**Documentos procesados ({periodo}):**\n"
+                f"- ✅ Validados por IA: {docs_validados}\n"
+                f"- ❌ Rechazados por IA: {docs_rechazados}\n"
+                f"- 🔍 OCR procesado: {docs_ocr}\n"
+                f"- 📥 Recibidos: {docs_recibidos}\n"
+                f"- 🔗 Links de carga utilizados: {links_usados}"
+            )
+        
+        else:  # general
+            return (
+                f"**Resumen general ({periodo}):**\n\n"
+                f"**Tickets creados:** {total_periodo}\n"
+                f"Por estado: Nuevos: {estados_count['nuevo']} | Asignados: {estados_count['asignado']} | "
+                f"Folio DBA: {estados_count['folio_dba']} | Escritura: {estados_count['escritura_dba']} | Cancelados: {estados_count['cancelado']}\n\n"
+                f"**Trámites más solicitados:**\n{tramites_str or 'Sin datos'}\n\n"
+                f"**Usuarios más activos:**\n{usuarios_str or 'Sin datos'}\n\n"
+                f"**Documentos procesados:**\n"
+                f"- ✅ Validados: {docs_validados} | ❌ Rechazados: {docs_rechazados} | 🔗 Links usados: {links_usados}"
+            )
+
+    elif nombre == "generar_reporte":
+        from datetime import datetime, timedelta
+        periodo = args.get("periodo", "mes")
+        area    = args.get("area")
+        
+        ahora = datetime.utcnow()
+        if periodo == "hoy":
+            desde = ahora.replace(hour=0, minute=0, second=0).isoformat()
+            label = "hoy"
+        elif periodo == "semana":
+            desde = (ahora - timedelta(days=7)).isoformat()
+            label = "últimos 7 días"
+        elif periodo == "mes":
+            desde = (ahora - timedelta(days=30)).isoformat()
+            label = "últimos 30 días"
+        else:
+            desde = (ahora - timedelta(days=90)).isoformat()
+            label = "últimos 3 meses"
+
+        q = db.table("tickets").select(
+            "numero, estado, created_at, sla_vence_at, tramites_config(nombre), areas(nombre), partes(nombre_completo)"
+        ).gte("created_at", desde)
+        
+        if area:
+            areas_r = db.table("areas").select("id").ilike("nombre", f"%{area}%").execute()
+            if areas_r.data:
+                q = q.eq("area_id", areas_r.data[0]["id"])
+        
+        tickets_r = q.order("created_at", desc=True).execute()
+        data      = tickets_r.data or []
+        
+        # Tickets por área
+        por_area: dict = {}
+        por_tramite: dict = {}
+        vencidos = 0
+        
+        for t in data:
+            area_n = t.get("areas", {}).get("nombre", "Sin área") if t.get("areas") else "Sin área"
+            tram_n = t.get("tramites_config", {}).get("nombre", "Sin trámite") if t.get("tramites_config") else "Sin trámite"
+            por_area[area_n]      = por_area.get(area_n, 0) + 1
+            por_tramite[tram_n]   = por_tramite.get(tram_n, 0) + 1
+            if t.get("sla_vence_at") and t["sla_vence_at"] < ahora.isoformat():
+                vencidos += 1
+        
+        top_areas    = sorted(por_area.items(), key=lambda x: x[1], reverse=True)[:8]
+        top_tramites = sorted(por_tramite.items(), key=lambda x: x[1], reverse=True)[:5]
+        
+        return (
+            f"**📊 Reporte de actividad — {label}**\n\n"
+            f"**Total de tickets:** {len(data)}\n"
+            f"**Tickets con SLA vencido:** {vencidos}\n\n"
+            f"**Por área:**\n" +
+            "\n".join([f"  - {a}: {c}" for a, c in top_areas]) +
+            f"\n\n**Por trámite:**\n" +
+            "\n".join([f"  - {t}: {c}" for t, c in top_tramites])
+        )
+
+    elif nombre == "analizar_sla":
+        from datetime import datetime, timedelta
+        ahora  = datetime.utcnow()
+        periodo = args.get("periodo", "mes")
+        
+        if periodo == "semana":
+            desde = (ahora - timedelta(days=7)).isoformat()
+        elif periodo == "trimestre":
+            desde = (ahora - timedelta(days=90)).isoformat()
+        elif periodo == "todo":
+            desde = "2020-01-01T00:00:00"
+        else:
+            desde = (ahora - timedelta(days=30)).isoformat()
+        
+        tickets_activos = db.table("tickets").select(
+            "numero, estado, sla_vence_at, tramites_config(nombre), areas(nombre)"
+        ).not_.eq("estado", "cancelado").execute()
+        
+        data    = tickets_activos.data or []
+        vencidos  = [t for t in data if t.get("sla_vence_at") and t["sla_vence_at"] < ahora.isoformat()]
+        en_riesgo = [t for t in data if t.get("sla_vence_at") and ahora.isoformat() <= t["sla_vence_at"] <= (ahora + timedelta(days=3)).isoformat()]
+        ok        = [t for t in data if t.get("sla_vence_at") and t["sla_vence_at"] > (ahora + timedelta(days=3)).isoformat()]
+        
+        vencidos_str  = "\n".join([f"  ⚠️ {t['numero']} — {t.get('tramites_config', {}).get('nombre', '') if t.get('tramites_config') else ''} — {t.get('areas', {}).get('nombre', '') if t.get('areas') else ''}" for t in vencidos[:5]])
+        en_riesgo_str = "\n".join([f"  🟡 {t['numero']} — {t.get('tramites_config', {}).get('nombre', '') if t.get('tramites_config') else ''}" for t in en_riesgo[:5]])
+        
+        return (
+            f"**📅 Análisis de SLA — tickets activos:**\n\n"
+            f"- ✅ En tiempo: {len(ok)}\n"
+            f"- 🟡 En riesgo (vencen en 3 días): {len(en_riesgo)}\n"
+            f"- ⚠️ Vencidos: {len(vencidos)}\n\n"
+            + (f"**Tickets vencidos:**\n{vencidos_str}\n\n" if vencidos_str else "")
+            + (f"**En riesgo:**\n{en_riesgo_str}" if en_riesgo_str else "")
+        )
 
     return f"Función '{nombre}' no reconocida."
 
