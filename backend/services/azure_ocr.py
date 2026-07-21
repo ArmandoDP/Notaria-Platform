@@ -17,8 +17,8 @@ REGLAS_VIGENCIA = {
     "comprobante_domicilio":  {"meses": 3,     "modelo": "prebuilt-read",       "usa_expiry": False},
     "csf":                    {"meses": 3,     "modelo": "prebuilt-read",       "usa_expiry": False},
     "constancia_fiscal":      {"meses": 3,     "modelo": "prebuilt-read",       "usa_expiry": False},
-    "acta_nacimiento":        {"meses": 6,     "modelo": "prebuilt-read",       "usa_expiry": False},
-    "acta_matrimonio":        {"meses": 6,     "modelo": "prebuilt-read",       "usa_expiry": False},
+    "acta_nacimiento":        {"meses": None,  "modelo": "prebuilt-read",       "usa_expiry": False},
+    "acta_matrimonio":        {"meses": None,  "modelo": "prebuilt-read",       "usa_expiry": False},
     "estado_cuenta":          {"meses": 3,     "modelo": "prebuilt-read",       "usa_expiry": False},
     "escritura":              {"meses": None,  "modelo": "prebuilt-layout",     "usa_expiry": False},
     "poder_notarial":         {"meses": None,  "modelo": "prebuilt-read",       "usa_expiry": False},
@@ -236,8 +236,13 @@ async def analizar_documento(blob_url: str, nombre_doc: str, descripcion_vigenci
             # Validar vigencia si tiene regla de meses
             meses = regla.get("meses")
 
-            # Verificar por descripcion_vigencia si no hay regla fija
-            if not meses and descripcion_vigencia:
+            # Documentos permanentes — nunca validan vigencia sin importar descripcion_vigencia
+            DOCS_PERMANENTES = {"acta_nacimiento", "acta_matrimonio", "escritura", "poder_notarial"}
+
+            meses = regla.get("meses")
+
+            # Solo aplicar descripcion_vigencia si el doc NO es permanente
+            if not meses and descripcion_vigencia and tipo not in DOCS_PERMANENTES:
                 desc = descripcion_vigencia.lower()
                 if "3 meses" in desc:
                     meses = 3

@@ -16,6 +16,109 @@ router = APIRouter()
 
 # asyncio.create_task(_analizar_y_actualizar(doc_id, blob_url, doc_tipo_id))
 
+async def verificar_y_notificar_parte_completa(ticket_id: str, parte_id: str | None, db):
+    """Verifica si la parte completó todos sus docs obligatorios y notifica al área"""
+    try:
+        # Obtener todos los docs obligatorios de esta parte
+        docs_parte = db.table("documentos").select(
+            "estado, doc_tipos_config(nombre, obligatorio, para_rol)"
+        ).eq("ticket_id", ticket_id).execute()
+
+        if not docs_parte.data:
+            return
+
+        # Filtrar docs de esta parte específica
+        if parte_id:
+            docs_filtrados = db.table("documentos").select(
+                "estado, doc_tipos_config(nombre, obligatorio)"
+            ).eq("ticket_id", ticket_id).eq("parte_id", parte_id).execute()
+            docs = docs_filtrados.data or []
+        else:
+            # Docs de operación (sin parte_id)
+            docs = [d for d in docs_parte.data if not d.get("parte_id")]
+
+        if not docs:
+            return
+
+        # Verificar si todos los obligatorios están subidos
+        obligatorios = [d for d in docs if d.get("doc_tipos_config", {}).get("obligatorio")]
+        if not obligatorios:
+            return
+
+        pendientes = [d for d in obligatorios if d["estado"] == "pendiente"]
+        if pendientes:
+            return  # Aún faltan documentos
+
+        # Todos los obligatorios están subidos — obtener datos del ticket y área
+        ticket = db.table("tickets").select(
+            "numero, area_id, tramites_config(nombre), partes(nombre_completo, rol, email)"
+        ).eq("id", ticket_id).single().execute()
+
+        if not ticket.data:
+            return
+
+        t           = ticket.data
+        area_id     = t["area_id"]
+        numero      = t["numero"]
+        tramite     = t.get("tramites_config", {}).get("nombre", "") if t.get("tramites_config") else ""
+
+        # Obtener nombre de la parte
+        parte_nombre = "Cliente"
+        if parte_id:
+            parte_data = db.table("partes").select("nombre_completo, rol").eq("id", parte_id).single().execute()
+            if parte_data.data:
+                parte_nombre = parte_data.data.get("nombre_completo") or parte_data.data.get("rol", "Cliente")
+
+        # Construir lista de documentos subidos
+        docs_info = []
+        for d in docs:
+            cfg    = d.get("doc_tipos_config", {})
+            nombre = cfg.get("nombre", "Documento")
+            estado = d["estado"]
+            emoji  = "✅" if estado == "validado" else "📎" if estado in ("recibido", "ocr_procesado") else "⚠️"
+            docs_info.append(f"{emoji} {nombre} — {estado.replace('_', ' ').title()}")
+
+        docs_str = "\n".join(docs_info)
+
+        # Obtener usuarios del área
+        usuarios_area = db.table("usuarios_sistema").select(
+            "nombre, email"
+        ).eq("area_id", area_id).eq("activo", True).execute().data or []
+
+        if not usuarios_area:
+            return
+
+        # Enviar email a todos del área
+        from services.email_service import send_parte_completa
+        for usuario in usuarios_area:
+            if usuario.get("email"):
+                await send_parte_completa(
+                    destinatario_email = usuario["email"],
+                    destinatario_nombre= usuario["nombre"],
+                    ticket_numero      = numero,
+                    tramite_nombre     = tramite,
+                    parte_nombre       = parte_nombre,
+                    documentos_str     = docs_str,
+                    ticket_id          = ticket_id,
+                )
+
+        # Notificación interna también
+        notifs = [{
+            "usuario_id":  u["id"],
+            "tipo":        "parte_completa",
+            "titulo":      f"📋 Parte completa — {numero}",
+            "descripcion": f"{parte_nombre} completó todos sus documentos en {tramite}",
+            "ticket_id":   ticket_id,
+        } for u in db.table("usuarios_sistema").select("id").eq("area_id", area_id).eq("activo", True).execute().data or []]
+
+        if notifs:
+            db.table("notificaciones").insert(notifs).execute()
+
+        print(f">>> Parte completa notificada: {parte_nombre} en ticket {numero}")
+
+    except Exception as e:
+        print(f">>> Error verificando parte completa: {e}")
+
 @router.post("/upload")
 async def subir_documento(
     ticket_id:   str = Form(...),
@@ -85,6 +188,7 @@ async def subir_documento(
         nombre_doc=doc_tipo.data["nombre"],
         descripcion_vigencia=doc_tipo.data.get("descripcion_vigencia", ""),
         ticket_id=ticket_id,
+        parte_id=parte_id,
     ))
 
     return {"documento": result.data[0]}
@@ -96,6 +200,7 @@ async def _analizar_y_actualizar(
     nombre_doc: str,
     descripcion_vigencia: str,
     ticket_id: str,
+    parte_id: str | None = None,
 ):
     """Analiza el documento con IA y actualiza el estado en BD"""
     try:
@@ -161,6 +266,9 @@ async def _analizar_y_actualizar(
             "tipo":        "doc_analizado",
             "descripcion": f"IA analizó {nombre_doc}: {resultado['mensaje_ia']}",
         }).execute()
+
+        # Verificar si la parte completó todos sus documentos
+        await verificar_y_notificar_parte_completa(ticket_id, parte_id, db)
 
         print(f">>> Doc {doc_id} analizado: {resultado['estado_ia']} — {resultado['mensaje_ia']}")
 
