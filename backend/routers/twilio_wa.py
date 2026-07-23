@@ -61,8 +61,11 @@ async def webhook_whatsapp(request: Request):
     body        = form.get("Body",  "").strip()
     profile     = form.get("ProfileName", "")
 
+    NUMERO_RECEPCION = "+524613140516"
+
+
     print(f">>> WA recibido de {from_number}: {body}")
-    print(f">>> To: {to_number} | From: {from_number} | Es recepción: {to_number == NUMERO_RECEPCION}")
+    print(f">>> To: {to_number} | Es recepción: {to_number == NUMERO_RECEPCION}")
 
     db = get_db()
 
@@ -113,7 +116,6 @@ async def webhook_whatsapp(request: Request):
             print(f"Error guardando mensaje entrante: {e}")
 
     # Detectar si es número de Recepción
-    NUMERO_RECEPCION = "+524613140516"
     es_recepcion = to_number == NUMERO_RECEPCION
 
     # Procesar bot solo si es Recepción
