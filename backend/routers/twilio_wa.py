@@ -252,6 +252,9 @@ async def enviar_mensaje_manual(request: Request):
                 numero_from_twilio = "+521" + numero_from_twilio[3:]
 
             print(f">>> From Twilio: 'whatsapp:{numero_from_twilio}'")
+            print(f">>> numero_from BD: '{numero_from}'")
+            print(f">>> numero_from_twilio: '{numero_from_twilio}'")
+            print(f">>> tel_destino: '{tel_destino}'")
 
             client.messages.create(
                 from_=f"whatsapp:{numero_from_twilio}",
