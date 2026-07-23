@@ -68,7 +68,7 @@ async def webhook_whatsapp(request: Request):
     to_raw    = form.get("To", "")
     to_number = to_raw.replace("whatsapp:", "")
     print(f">>> To RAW: '{to_raw}' | sin whatsapp: '{to_number}' | len: {len(to_number)}")
-    if to_number.startswith("+521") and len(to_number) == 13:
+    if to_number.startswith("+521") and len(to_number) == 14:
         to_number = "+52" + to_number[4:]
     print(f">>> To normalizado: '{to_number}'")
 
