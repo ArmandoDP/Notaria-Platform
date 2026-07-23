@@ -4,6 +4,7 @@ from fastapi.responses import Response
 from services.twilio_service import send_wa_recordatorio
 from services.supabase_client import get_db
 from typing import Optional
+from twilio.rest import Client
 import os
 
 router = APIRouter()
@@ -258,6 +259,9 @@ async def enviar_mensaje_manual(request: Request):
             print(f">>> numero_from BD: '{numero_from}'")
             print(f">>> numero_from_twilio: '{numero_from_twilio}'")
             print(f">>> tel_destino: '{tel_destino}'")
+            print(f">>> telefono raw del request: '{telefono}'")
+            print(f">>> tel_destino final: '{tel_destino}'")
+            print(f">>> numero_from_twilio: '{numero_from_twilio}'")
 
             client.messages.create(
                 from_=f"whatsapp:{numero_from_twilio}",
