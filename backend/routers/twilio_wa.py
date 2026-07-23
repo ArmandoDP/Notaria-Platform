@@ -232,16 +232,15 @@ async def enviar_mensaje_manual(request: Request):
 # ─────────────────────────────────────────────
 
 MENU_TEXTO = (
-    "Bienvenido a *Notaría Pública No. 3* de Celaya 🏛️\n"
-    "Soy tu asistente virtual.\n\n"
+    "Bienvenido a la *Notaría Pública No. 3* de Celaya. 🏛️\n"
+    "Soy el asistente virtual.\n\n"
     "¿En qué podemos ayudarte? Escribe el número:\n\n"
     "1️⃣ Cancelación de hipoteca\n"
-    "2️⃣ Compraventa de inmueble\n"
+    "2️⃣ Compraventa de un inmueble\n"
     "3️⃣ Testamento\n"
     "4️⃣ Poder notarial\n"
     "5️⃣ Copias certificadas o Testimonio\n"
-    "6️⃣ Otros: Donaciones, Actos de Sociedades, etc.\n"
-    "7️⃣ Trámites administrativos\n\n"
+    "6️⃣ Otros: Donaciones, Actos de Sociedades, etc.\n\n"
     "0️⃣ Hablar con un asesor"
 )
 
@@ -265,63 +264,89 @@ TRAMITE_SLUGS = {
 }
 
 CHECKLISTS = {
+    "Cancelación de hipoteca": (
+        "📋 *Estimado cliente, te compartimos los requisitos para tu trámite:*\n\n"
+        "• Carta de instrucción de cancelación dirigida al Notario\n"
+        "  _(se solicita a la institución donde te otorgaron tu crédito)_\n"
+        "• Certificado de gravamen con vigencia no mayor a 6 meses\n"
+        "  _(se solicita en el Registro Público de la Propiedad del municipio donde se encuentra tu inmueble)_\n"
+        "• Copia de identificación oficial vigente del titular\n"
+        "• Constancia de Situación Fiscal ACTUALIZADA (no mayor a 3 meses)\n"
+        "• Llenado de datos generales _(se entrega en notaría al momento de comenzar el trámite)_\n"
+        "• Copia de la escritura tomada de la original _(solamente cuando sea de otra notaría)_\n\n"
+        "*EN CASO DE SOLICITAR POR DEFUNCIÓN:*\n"
+        "• Acta de defunción del titular\n"
+        "• Copia de identificación oficial vigente del solicitante\n\n"
+        "_Notaría Pública No. 3 · Celaya, Gto. 🏛️_"
+    ),
     "Compraventa de inmueble": (
-        "📋 *Documentación requerida — Compraventa de inmueble*\n\n"
-        "*COMPRADOR:*\n"
-        "• 2 identificaciones oficiales vigentes\n"
-        "• Acta de nacimiento original (no mayor a 6 meses) con código QR\n"
+        "📋 *Estimado cliente, te compartimos los requisitos para tu trámite:*\n\n"
+        "*DOCUMENTACIÓN DEL COMPRADOR:*\n"
+        "• Dos identificaciones oficiales vigentes\n"
+        "  _(credencial para votar, licencia de conducir, pasaporte)_\n"
+        "• Acta de nacimiento original con código QR _(vigencia no mayor a 6 meses)_\n"
         "• Acta de matrimonio original\n"
-        "• Comprobante de domicilio (no mayor a 3 meses, no predial ni agua)\n"
+        "• Comprobante de domicilio actual _(no mayor a 3 meses, no puede ser predial ni agua)_\n"
         "• CURP actualizada\n"
-        "• Constancia de Situación Fiscal actualizada\n\n"
-        "*VENDEDOR:*\n"
-        "• 2 identificaciones oficiales vigentes\n"
-        "• Acta de nacimiento original (no mayor a 6 meses) con código QR\n"
+        "• Constancia de Situación Fiscal ACTUALIZADA _(obligatorio)_\n\n"
+        "*DOCUMENTACIÓN DEL VENDEDOR:*\n"
+        "• Dos identificaciones oficiales vigentes\n"
+        "• Acta de nacimiento original con código QR _(vigencia no mayor a 6 meses)_\n"
         "• Acta de matrimonio original\n"
-        "• Comprobante de domicilio (no mayor a 3 meses)\n"
+        "  _(si está casado por sociedad conyugal deberá comparecer el cónyuge)_\n"
+        "• Comprobante de domicilio actual _(no mayor a 3 meses)_\n"
         "• CURP\n"
-        "• Constancia de Situación Fiscal actualizada\n\n"
-        "*INMUEBLE:*\n"
+        "• Constancia de Situación Fiscal ACTUALIZADA _(obligatorio)_\n\n"
+        "*INFORMACIÓN Y DOCUMENTACIÓN DEL INMUEBLE:*\n"
+        "• Precio de venta acordado entre las partes\n"
+        "• Forma de pago\n"
         "• Escritura de propiedad con anexos\n"
-        "• Pago de predial al corriente\n"
-        "• Pago de agua al corriente\n"
+        "• Pago de predial al corriente o constancia de no adeudo\n"
+        "• Pago de agua al corriente o constancia de no adeudo\n"
         "• Pago de luz al corriente\n"
-        "• Avalúo fiscal autorizado\n"
-        "• Certificado de clave catastral (solo Celaya)\n\n"
-        "_La solicitud de más documentación queda supeditada a la revisión._"
+        "• Avalúo fiscal con sellos de autorización de catastro\n"
+        "• Certificado de clave catastral _(solo inmuebles en Celaya)_\n\n"
+        "⚠️ _Si el inmueble fue adquirido con crédito hipotecario, deberá presentar la escritura de cancelación de hipoteca._\n\n"
+        "_La solicitud de más documentación queda supeditada a la revisión._\n\n"
+        "_Notaría Pública No. 3 · Celaya, Gto. 🏛️_"
     ),
     "Testamento": (
-        "📋 *Documentación requerida — Testamento*\n\n"
-        "• Acta de nacimiento original actualizada (no mayor a 6 meses)\n"
-        "• Identificación oficial vigente con fotografía y firma\n"
+        "📋 *Estimado cliente, te compartimos los requisitos para tu trámite:*\n\n"
+        "• Acta de nacimiento del testador en ORIGINAL actualizada _(no mayor a 6 meses)_\n"
+        "• Copia de identificación oficial reciente con fotografía y firma\n"
+        "  _(credencial de elector, pasaporte, etc.)_\n"
+        "  _Es necesario presentar el original al momento de la firma_\n"
         "• CURP\n"
         "• Constancia de Situación Fiscal actualizada\n"
-        "• Formulario proporcionado por la notaría\n"
+        "• Llenar el formulario proporcionado por la notaría\n"
         "• Copia del acta de nacimiento de los herederos y albacea\n\n"
-        "_Es necesario presentar el original de la identificación al momento de la firma._"
+        "_Notaría Pública No. 3 · Celaya, Gto. 🏛️_"
     ),
     "Poder notarial": (
-        "📋 *Documentación requerida — Poder notarial*\n\n"
-        "*PODERDANTE (quien otorga el poder):*\n"
+        "📋 *Estimado cliente, te compartimos los requisitos para tu trámite:*\n\n"
+        "*DOCUMENTACIÓN DEL PODERDANTE _(persona que otorga el poder)_:*\n"
         "• INE o Pasaporte vigente\n"
         "• Copia del acta de nacimiento actualizada\n"
         "• CURP\n"
-        "• Constancia de Situación Fiscal (reciente)\n"
-        "• Comprobante de domicilio (mes en curso)\n"
-        "• Copia del acta de matrimonio (en su caso)\n\n"
-        "*APODERADO (a quien se le otorga el poder):*\n"
+        "• Constancia de Situación Fiscal _(fecha de emisión reciente)_\n"
+        "• Comprobante de domicilio reciente _(del mes en curso)_\n"
+        "• Copia del acta de matrimonio _(en su caso)_\n\n"
+        "*DOCUMENTACIÓN DEL APODERADO _(persona a quien se le otorga el poder)_:*\n"
         "• INE o Pasaporte vigente\n"
-        "• Constancia de Situación Fiscal (reciente)"
+        "• Constancia de Situación Fiscal _(fecha de emisión reciente)_\n\n"
+        "_Notaría Pública No. 3 · Celaya, Gto. 🏛️_"
     ),
     "Copias certificadas o Testimonio": (
-        "📋 *Documentación requerida — Copia Certificada o Testimonio*\n\n"
-        "• Identificación oficial vigente del titular"
+        "📋 *Estimado cliente, te compartimos los requisitos para tu solicitud:*\n\n"
+        "• Identificación oficial vigente del titular\n\n"
+        "_Notaría Pública No. 3 · Celaya, Gto. 🏛️_"
     ),
 }
 
 TEXTO_ASESOR = (
-    "Un asesor te atenderá directamente 👤\n"
-    "Horario: Lun-Vie 9am-6pm\n"
+    "Por supuesto, con gusto te ayudamos. 😊\n\n"
+    "En un momento un asesor te atenderá directamente.\n\n"
+    "🕐 Horario: Lun–Vie 9:00–18:00 hrs.\n"
     "📞 461 613 1144"
 )
 
@@ -472,13 +497,14 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
         checklist = CHECKLISTS.get(tramite, "")
 
         confirmacion = (
-            f"✅ *Tu solicitud fue recibida*\n\n"
+            f"Tu solicitud fue recibida ✅\n\n"
             f"📋 Trámite: {tramite}\n"
             f"👤 Nombre: {nombre_completo}\n"
             f"📞 Teléfono: {datos.get('telefono_contacto', '')}\n"
             f"📧 Correo: {msg}\n\n"
-            f"Un asesor te contactará en las próximas horas hábiles.\n\n"
-            f"*Notaría Pública No. 3 · Celaya, Gto.* 🏛️"
+            f"Te compartimos el checklist de la documentación requerida para tu trámite, "
+            f"un asesor te contactará para continuar.\n\n"
+            f"*Notaría Pública No. 3 — Celaya, Gto.*"
         )
 
         if checklist:
@@ -525,14 +551,15 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
             print(f">>> Error creando ticket asesoría: {e}")
 
         return (
-            f"✅ *Tu solicitud fue registrada*\n\n"
+            f"Tu solicitud fue registrada ✅\n\n"
             f"📋 Trámite: Por definir con asesor\n"
             f"📝 Descripción: {datos.get('descripcion', '')}\n"
             f"👤 Nombre: {nombre_completo}\n"
             f"📞 Teléfono: {datos.get('telefono_contacto', '')}\n"
             f"📧 Correo: {msg}\n\n"
-            f"Un asesor especializado te contactará a la brevedad.\n\n"
-            f"*Notaría Pública No. 3 · Celaya, Gto.* 🏛️"
+            f"Un asesor especializado te contactará a la brevedad para orientarte "
+            f"sobre el proceso y los requisitos de tu trámite.\n\n"
+            f"*Notaría Pública No. 3 — Celaya, Gto.*"
         )
 
     # ── FLUJO CANCELACIÓN DE HIPOTECA ──
@@ -708,6 +735,7 @@ async def _cancelacion_fin_si(telefono: str, estado: dict) -> str:
     except Exception as e:
         print(f">>> Error enviando email cancelación: {e}")
 
+    checklist = CHECKLISTS.get("Cancelación de hipoteca", "")
     conversaciones[telefono] = {"paso": "fin"}
     return (
         f"✅ *¡Perfecto, tienes todo listo!*\n\n"
@@ -719,7 +747,8 @@ async def _cancelacion_fin_si(telefono: str, estado: dict) -> str:
         f"para confirmar tu cita y los documentos que debes traer el día de la firma.\n\n"
         f"Si tienes una duda urgente puedes llamarnos al *461 613 1144* "
         f"en horario de Lunes a Viernes de 9am a 6pm.\n\n"
-        f"_Notaría Pública No. 3 · Celaya, Gto. 🏛️_"
+        f"_Notaría Pública No. 3 · Celaya, Gto. 🏛️_\n\n"
+        f"{checklist}"
     )
 
 
