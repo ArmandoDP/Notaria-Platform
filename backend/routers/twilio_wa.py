@@ -204,15 +204,58 @@ async def enviar_mensaje_manual(request: Request):
     if not telefono or not mensaje:
         raise HTTPException(status_code=400, detail="telefono y mensaje son requeridos")
 
+    db = get_db()
+
+    # Obtener el número del área desde la conversación
+    numero_from = None
+    if conv_id:
+        try:
+            conv = db.table("conversaciones_wa").select(
+                "area_id, areas(numero_twilio)"
+            ).eq("id", conv_id).single().execute()
+            if conv.data and conv.data.get("areas"):
+                numero_from = conv.data["areas"].get("numero_twilio")
+        except Exception as e:
+            print(f">>> Error obteniendo número del área: {e}")
+
+    # Fallback al número de Recepción si no hay número del área
+    if not numero_from:
+        try:
+            recepcion = db.table("areas").select("numero_twilio").eq(
+                "nombre", "Recepción"
+            ).single().execute()
+            if recepcion.data:
+                numero_from = recepcion.data["numero_twilio"]
+        except:
+            pass
+
+    # Último fallback — sandbox
+    if not numero_from:
+        numero_from = os.getenv("TWILIO_WHATSAPP_FROM", "+14155238886")
+
+    # Normalizar número destino — agregar +521 si es necesario
+    tel_destino = telefono.replace(" ", "").replace("-", "")
+    if not tel_destino.startswith("+"):
+        tel_destino = f"+521{tel_destino}"
+    elif tel_destino.startswith("+52") and len(tel_destino) == 13:
+        tel_destino = "+521" + tel_destino[3:]
+
+    print(f">>> Enviando WA desde {numero_from} a {tel_destino}: {mensaje[:50]}")
+
     from services.twilio_service import _get_client
     client = _get_client()
     if client:
-        numero_from = os.getenv('TWILIO_WHATSAPP_FROM', '+14155238886')
-        if not numero_from.startswith('whatsapp:'):
-            numero_from = f"whatsapp:{numero_from}"
-        client.messages.create(from_=numero_from, to=f"whatsapp:{telefono}", body=mensaje)
+        try:
+            client.messages.create(
+                from_=f"whatsapp:{numero_from}",
+                to=f"whatsapp:{tel_destino}",
+                body=mensaje
+            )
+            print(f">>> WA enviado exitosamente")
+        except Exception as e:
+            print(f">>> Error enviando WA: {e}")
+            raise HTTPException(500, f"Error enviando WhatsApp: {str(e)}")
 
-    db = get_db()
     if conv_id:
         db.table("mensajes_wa").insert({
             "conversacion_id": conv_id,
