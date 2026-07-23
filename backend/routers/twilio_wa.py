@@ -111,9 +111,41 @@ async def webhook_whatsapp(request: Request):
         except Exception as e:
             print(f"Error guardando mensaje entrante: {e}")
 
-    # Procesar bot
-    estado          = conversaciones.get(from_number, {"paso": "inicio"})
-    texto_respuesta = await procesar_mensaje(from_number, body, estado)
+    # Detectar si es número de Recepción
+    NUMERO_RECEPCION = "+524613140516"
+    es_recepcion = to_number == NUMERO_RECEPCION
+
+    # Procesar bot solo si es Recepción
+    texto_respuesta = ""
+    if es_recepcion:
+        estado          = conversaciones.get(from_number, {"paso": "inicio"})
+        texto_respuesta = await procesar_mensaje(from_number, body, estado)
+    else:
+        # Los otros números solo reciben — sin bot automático
+        # Solo notificar al área correspondiente
+        if area_id and conv_id:
+            try:
+                db = get_db()
+                usuarios_area = db.table("usuarios_sistema").select("id").eq(
+                    "area_id", area_id
+                ).eq("activo", True).execute().data or []
+
+                area_nombre_result = db.table("areas").select("nombre").eq(
+                    "id", area_id
+                ).single().execute()
+                area_nombre = area_nombre_result.data["nombre"] if area_nombre_result.data else "Área"
+
+                notifs = [{
+                    "usuario_id":  u["id"],
+                    "tipo":        "wa_recibido",
+                    "titulo":      f"💬 Nuevo mensaje WA — {area_nombre}",
+                    "descripcion": f"{profile or from_number}: {body[:80]}",
+                    "ticket_id":   None,
+                } for u in usuarios_area]
+                if notifs:
+                    db.table("notificaciones").insert(notifs).execute()
+            except Exception as e:
+                print(f">>> Error notificando área: {e}")
 
     # Guardar mensaje saliente
     if conv_id and texto_respuesta:
@@ -217,6 +249,61 @@ TRAMITE_SLUGS = {
     "Poder notarial — persona física":   "poder-pf",
     "Copias certificadas o Testimonio":  "ratificacion-pf",
     "asesoría":                          "asesoria-por-asignar",
+}
+
+CHECKLISTS = {
+    "Compraventa de inmueble": (
+        "📋 *Documentación requerida — Compraventa de inmueble*\n\n"
+        "*COMPRADOR:*\n"
+        "• 2 identificaciones oficiales vigentes\n"
+        "• Acta de nacimiento original (no mayor a 6 meses) con código QR\n"
+        "• Acta de matrimonio original\n"
+        "• Comprobante de domicilio (no mayor a 3 meses, no predial ni agua)\n"
+        "• CURP actualizada\n"
+        "• Constancia de Situación Fiscal actualizada\n\n"
+        "*VENDEDOR:*\n"
+        "• 2 identificaciones oficiales vigentes\n"
+        "• Acta de nacimiento original (no mayor a 6 meses) con código QR\n"
+        "• Acta de matrimonio original\n"
+        "• Comprobante de domicilio (no mayor a 3 meses)\n"
+        "• CURP\n"
+        "• Constancia de Situación Fiscal actualizada\n\n"
+        "*INMUEBLE:*\n"
+        "• Escritura de propiedad con anexos\n"
+        "• Pago de predial al corriente\n"
+        "• Pago de agua al corriente\n"
+        "• Pago de luz al corriente\n"
+        "• Avalúo fiscal autorizado\n"
+        "• Certificado de clave catastral (solo Celaya)\n\n"
+        "_La solicitud de más documentación queda supeditada a la revisión._"
+    ),
+    "Testamento": (
+        "📋 *Documentación requerida — Testamento*\n\n"
+        "• Acta de nacimiento original actualizada (no mayor a 6 meses)\n"
+        "• Identificación oficial vigente con fotografía y firma\n"
+        "• CURP\n"
+        "• Constancia de Situación Fiscal actualizada\n"
+        "• Formulario proporcionado por la notaría\n"
+        "• Copia del acta de nacimiento de los herederos y albacea\n\n"
+        "_Es necesario presentar el original de la identificación al momento de la firma._"
+    ),
+    "Poder notarial": (
+        "📋 *Documentación requerida — Poder notarial*\n\n"
+        "*PODERDANTE (quien otorga el poder):*\n"
+        "• INE o Pasaporte vigente\n"
+        "• Copia del acta de nacimiento actualizada\n"
+        "• CURP\n"
+        "• Constancia de Situación Fiscal (reciente)\n"
+        "• Comprobante de domicilio (mes en curso)\n"
+        "• Copia del acta de matrimonio (en su caso)\n\n"
+        "*APODERADO (a quien se le otorga el poder):*\n"
+        "• INE o Pasaporte vigente\n"
+        "• Constancia de Situación Fiscal (reciente)"
+    ),
+    "Copias certificadas o Testimonio": (
+        "📋 *Documentación requerida — Copia Certificada o Testimonio*\n\n"
+        "• Identificación oficial vigente del titular"
+    ),
 }
 
 TEXTO_ASESOR = (
@@ -369,16 +456,21 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
         except Exception as e:
             print(f">>> Error creando ticket: {e}")
 
-        return (
+        checklist = CHECKLISTS.get(tramite, "")
+
+        confirmacion = (
             f"✅ *Tu solicitud fue recibida*\n\n"
             f"📋 Trámite: {tramite}\n"
             f"👤 Nombre: {nombre_completo}\n"
             f"📞 Teléfono: {datos.get('telefono_contacto', '')}\n"
             f"📧 Correo: {msg}\n\n"
-            f"Un asesor te contactará en las próximas horas hábiles "
-            f"para orientarte sobre el proceso y los requisitos exactos.\n\n"
+            f"Un asesor te contactará en las próximas horas hábiles.\n\n"
             f"*Notaría Pública No. 3 · Celaya, Gto.* 🏛️"
         )
+
+        if checklist:
+            return confirmacion + f"\n\n{checklist}"
+        return confirmacion
 
     # ── FLUJO OPCIÓN 6 ──
     elif paso == "descripcion_otro":
