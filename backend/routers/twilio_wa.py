@@ -246,10 +246,13 @@ async def enviar_mensaje_manual(request: Request):
     client = _get_client()
     if client:
         try:
-            # Twilio necesita formato +521 para números mexicanos
-            numero_from_twilio = numero_from.strip()
+            # numero_from viene de la BD como +524613140516
+            # Twilio lo tiene como +5214613140516 — hay que agregar el 1
+            numero_from_twilio = numero_from.strip().replace(" ", "")
             if numero_from_twilio.startswith("+52") and not numero_from_twilio.startswith("+521"):
                 numero_from_twilio = "+521" + numero_from_twilio[3:]
+
+            print(f">>> From Twilio final: '{numero_from_twilio}'")
 
             print(f">>> From Twilio: 'whatsapp:{numero_from_twilio}'")
             print(f">>> numero_from BD: '{numero_from}'")
