@@ -62,6 +62,7 @@ async def webhook_whatsapp(request: Request):
     profile     = form.get("ProfileName", "")
 
     print(f">>> WA recibido de {from_number}: {body}")
+    print(f">>> To: {to_number} | From: {from_number} | Es recepción: {to_number == NUMERO_RECEPCION}")
 
     db = get_db()
 
