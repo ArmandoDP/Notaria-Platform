@@ -61,7 +61,7 @@ async def webhook_whatsapp(request: Request):
 
     # Normalizar from_number
     from_number = form.get("From", "").replace("whatsapp:", "")
-    if from_number.startswith("+521") and len(from_number) == 13:
+    if from_number.startswith("+521") and len(from_number) == 14:
         from_number = "+52" + from_number[4:]
 
     # Normalizar to_number
