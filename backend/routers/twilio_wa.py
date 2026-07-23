@@ -57,9 +57,16 @@ async def enviar_recordatorio(payload: RecordatorioRequest):
 async def webhook_whatsapp(request: Request):
     form        = await request.form()
     from_number = form.get("From", "").replace("whatsapp:", "")
+    if from_number.startswith("+521") and len(from_number) == 13:
+        from_number = "+52" + from_number[4:]
     to_number   = form.get("To",   "").replace("whatsapp:", "")
     body        = form.get("Body",  "").strip()
     profile     = form.get("ProfileName", "")
+
+    to_number   = form.get("To", "").replace("whatsapp:", "")
+    # Normalizar — quitar el 1 extra que Twilio agrega a números mexicanos
+    if to_number.startswith("+521") and len(to_number) == 13:
+        to_number = "+52" + to_number[4:]
 
     NUMERO_RECEPCION = "+524613140516"
 
