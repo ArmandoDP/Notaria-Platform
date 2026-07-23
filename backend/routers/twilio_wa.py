@@ -91,7 +91,7 @@ async def webhook_whatsapp(request: Request):
     # Buscar o crear conversación
     conv_id = None
     try:
-        conv_result = db.table("conversaciones_wa").select("id, no_leidos").eq("telefono", from_number).eq("activa", True).limit(1).execute()
+        conv_result = db.table("conversaciones_wa").select("id, no_leidos").eq("telefono", from_number).eq("activa", True).eq("area_id", area_id).limit(1).execute()
         if conv_result.data:
             conv_id   = conv_result.data[0]["id"]
             no_leidos = conv_result.data[0]["no_leidos"] + 1
@@ -246,8 +246,13 @@ async def enviar_mensaje_manual(request: Request):
     client = _get_client()
     if client:
         try:
+            # Al enviar, Twilio necesita el formato CON el 1
+            numero_from_twilio = numero_from
+            if numero_from_twilio.startswith("+524") and len(numero_from_twilio) == 13:
+                numero_from_twilio = "+521" + numero_from_twilio[3:]
+
             client.messages.create(
-                from_=f"whatsapp:{numero_from}",
+                from_=f"what    sapp:{numero_from_twilio}",
                 to=f"whatsapp:{tel_destino}",
                 body=mensaje
             )
