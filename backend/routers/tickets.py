@@ -106,6 +106,10 @@ async def crear_ticket(payload: TicketCreate):
         # Si el usuario llenó esta parte, usar sus datos; si no, insertar vacía
         parte = partes_payload_map.get(rol)
 
+        # Fallback — si no coincide el rol, usar la primera parte del payload
+        if not parte and partes_payload_map:
+            parte = list(partes_payload_map.values())[0]
+
         parte_result = db.table("partes").insert({
             "ticket_id":         ticket_id,
             "rol":               rol,

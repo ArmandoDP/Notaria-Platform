@@ -410,16 +410,26 @@ TEXTO_ASESOR = (
     "📞 461 613 1144"
 )
 
-TEXTO_NO_ENTENDI = "No entendí tu respuesta 😊\nPor favor responde solo *SÍ* o *NO*."
+TEXTO_NO_ENTENDI = "No entendí tu respuesta 😊\nPor favor responde *SÍ* o *NO*."
 
-RESPUESTAS_SI = {"si", "sí", "SI", "SÍ", "s", "S", "1", "claro", "correcto", "yes", "ok"}
-RESPUESTAS_NO = {"no", "NO", "n", "N", "0", "nop", "nel"}
+def _normalizar(msg: str) -> str:
+    m = msg.strip().lower()
+    m = m.replace('í','i').replace('é','e').replace('á','a').replace('ó','o').replace('ú','u').replace('ü','u')
+    return ''.join(c for c in m if c.isalnum() or c == ' ').strip()
 
 def es_si(msg: str) -> bool:
-    return msg.strip() in RESPUESTAS_SI
+    return _normalizar(msg) in {
+        "si", "s", "yes", "claro", "correcto", "ok", "dale", "arre",
+        "afirmativo", "efectivamente", "por supuesto", "de acuerdo",
+        "va", "sale", "simon", "yep", "yap", "1", "sip", "sep",
+        "asi es", "exacto", "exactamente", "confirmo", "confirmado"
+    }
 
 def es_no(msg: str) -> bool:
-    return msg.strip() in RESPUESTAS_NO
+    return _normalizar(msg) in {
+        "no", "n", "nel", "nop", "nope", "negativo", "para nada",
+        "todavia no", "aun no", "0", "negado", "nanai", "nones"
+    }
 
 def es_valido_sino(msg: str) -> bool:
     return es_si(msg) or es_no(msg)
@@ -950,7 +960,7 @@ async def _crear_ticket_desde_bot(
         area_id=area_id_recepcion,
         areas_adicionales=[],
         partes=[ParteCreate(
-            rol="cliente",
+            rol="solicitante",  # ← cambiar de "cliente" a "solicitante"
             nombre_completo=nombre,
             telefono=tel,
             email=correo,
