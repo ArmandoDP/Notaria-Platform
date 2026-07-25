@@ -77,7 +77,7 @@ async def _crear_ticket_desde_bot(
     wa_from: str = "",
     rol_override: str = None,
 ) -> dict:
-    from routers.tickets import crear_ticket, TicketCreate, ParteCreate
+    from services.ticket_service import crear_ticket_service
     db = get_db()
 
     tel = normalizar_telefono(telefono)
@@ -86,7 +86,7 @@ async def _crear_ticket_desde_bot(
     recepcion = db.table("areas").select("id").eq("nombre", "Recepción").single().execute()
     area_id_recepcion = recepcion.data["id"] if recepcion.data else None
 
-    # Buscar trámite por slug o nombre
+    # Buscar trámite
     slug = TRAMITE_SLUGS.get(tramite_nombre)
     if slug:
         tramite_result = db.table("tramites_config").select(
@@ -101,7 +101,6 @@ async def _crear_ticket_desde_bot(
         tramite_id      = tramite_result.data[0]["id"]
         requiere_partes = tramite_result.data[0].get("requiere_partes") or []
     else:
-        # Fallback — asesoria
         tramite_fb = db.table("tramites_config").select(
             "id, requiere_partes"
         ).ilike("nombre", "%aseso%").limit(1).execute()
@@ -112,44 +111,43 @@ async def _crear_ticket_desde_bot(
         print(f">>> No se encontró trámite o área: {tramite_nombre}")
         return {}
 
-    # Determinar rol de la primera parte
+    # Determinar rol
     rol_cliente = rol_override
     if not rol_cliente:
-        if requiere_partes and len(requiere_partes) > 0:
+        if requiere_partes:
             rol_cliente = requiere_partes[0].get("rol", "solicitante")
         else:
             rol_cliente = "solicitante"
 
     print(f">>> Usando rol: {rol_cliente} para trámite: {tramite_nombre}")
 
-    ticket_payload = TicketCreate(
-        tramite_id=tramite_id,
-        canal=canal,
-        area_id=area_id_recepcion,
-        areas_adicionales=[],
-        partes=[ParteCreate(
-            rol=rol_cliente,
-            nombre_completo=nombre,
-            telefono=tel,
-            email=correo,
-            orden=0,
-        )]
+    ticket = await crear_ticket_service(
+        tramite_id        = tramite_id,
+        canal             = canal,
+        area_id           = area_id_recepcion,
+        areas_adicionales = [],
+        partes            = [{
+            "rol":              rol_cliente,
+            "nombre_completo":  nombre,
+            "telefono":         tel,
+            "email":            correo,
+            "orden":            0,
+        }],
     )
 
-    ticket = await crear_ticket(ticket_payload)
     print(f">>> Ticket creado: {ticket['numero']}")
 
-    # Guardar descripción si es trámite "otros"
-    if descripcion:
+    # Guardar descripción
+    if descripcion and ticket.get("id"):
         db.table("ticket_eventos").insert({
             "ticket_id":   ticket["id"],
             "tipo":        "nota",
             "descripcion": f"Descripción del cliente vía WA: {descripcion}",
         }).execute()
 
-    # Vincular conversación al ticket
+    # Vincular conversación
     numero_wa = wa_from or tel
-    if numero_wa:
+    if numero_wa and ticket.get("id"):
         try:
             conv = db.table("conversaciones_wa").select("id").eq(
                 "telefono", numero_wa
