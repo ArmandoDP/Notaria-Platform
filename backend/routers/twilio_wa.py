@@ -319,7 +319,7 @@ TRAMITE_SLUGS = {
     "Testamento público abierto":        "testamento",
     "Poder notarial":                    "poder-pf",
     "Poder notarial — persona física":   "poder-pf",
-    "Copias certificadas o Testimonio":  "ratificacion-pf",
+    "Copias certificadas o Testimonio": "nuevo-tramite-1780679314221582127",
     "asesoría":                          "asesoria-por-asignar",
 }
 
@@ -535,29 +535,54 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
 
     # ── FLUJO TRÁMITES 2-5 ──
     elif paso == "nombre":
-        conversaciones[telefono] = {**estado, "paso": "telefono", "nombre": msg}
-        return f"Gracias {msg.split()[0]} 😊\n¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
-
-    # elif paso == "apellido":
-    #     conversaciones[telefono] = {**estado, "paso": "telefono", "apellido": msg}
-    #     return "¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
+        msg_limpio = msg.strip()
+        # Validar nombre — mínimo 3 chars, debe tener al menos un espacio (nombre y apellido)
+        if len(msg_limpio) < 3 or msg_limpio.isdigit():
+            return (
+                "Por favor escribe tu nombre completo (nombre y apellido) 😊\n"
+                "Ejemplo: *Juan García*"
+            )
+        conversaciones[telefono] = {**estado, "paso": "telefono", "nombre": msg_limpio}
+        return f"Gracias {msg_limpio.split()[0]} 😊\n¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
 
     elif paso == "telefono":
-        conversaciones[telefono] = {**estado, "paso": "correo", "telefono_contacto": msg}
-        return "¿Cuál es tu correo electrónico?\nLo usaremos para confirmarte tu solicitud."
+        msg_limpio = msg.strip().replace(" ", "").replace("-", "")
+        # Validar teléfono — mínimo 10 dígitos
+        digitos = ''.join(c for c in msg_limpio if c.isdigit())
+        if len(digitos) < 10:
+            return (
+                "Por favor escribe un número de teléfono válido de 10 dígitos 📞\n"
+                "Ejemplo: *461 123 4567*"
+            )
+        conversaciones[telefono] = {**estado, "paso": "correo", "telefono_contacto": msg_limpio}
+        return "¿Cuál es tu correo electrónico?\nLo usaremos para confirmarte tu solicitud.\n\n_Si no tienes correo escribe: *sin correo*_"
 
     elif paso == "correo":
-        datos           = {**estado, "correo": msg}
+        msg_limpio = msg.strip().lower()
+        # Si no tiene correo — continuar sin él
+        sin_correo = msg_limpio in {"sin correo", "no tengo", "no tengo correo", "no", "ninguno", "n/a", "na"}
+        # Validar formato básico de correo
+        tiene_formato = "@" in msg_limpio and "." in msg_limpio.split("@")[-1] if not sin_correo else True
+        
+        if not sin_correo and not tiene_formato:
+            return (
+                "Por favor escribe un correo válido 📧\n"
+                "Ejemplo: *juan@gmail.com*\n\n"
+                "_Si no tienes correo escribe: *sin correo*_"
+            )
+        
+        correo_final = "" if sin_correo else msg_limpio
+        datos = {**estado, "correo": correo_final}
         conversaciones[telefono] = {"paso": "fin"}
         nombre_completo = datos.get("nombre", "").strip()
-        tramite         = datos.get("tramite", "")
+        tramite = datos.get("tramite", "")
 
         try:
             await _crear_ticket_desde_bot(
                 tramite_nombre=tramite,
                 nombre=nombre_completo,
                 telefono=datos.get("telefono_contacto", ""),
-                correo=msg,
+                correo=correo_final,
                 canal="whatsapp",
                 wa_from=telefono,
             )
@@ -565,18 +590,16 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
             print(f">>> Error creando ticket: {e}")
 
         checklist = CHECKLISTS.get(tramite, "")
-
         confirmacion = (
             f"Tu solicitud fue recibida ✅\n\n"
             f"📋 Trámite: {tramite}\n"
             f"👤 Nombre: {nombre_completo}\n"
             f"📞 Teléfono: {datos.get('telefono_contacto', '')}\n"
-            f"📧 Correo: {msg}\n\n"
+            f"📧 Correo: {correo_final if correo_final else 'Sin correo'}\n\n"
             f"Te compartimos el checklist de la documentación requerida para tu trámite, "
             f"un asesor te contactará para continuar.\n\n"
             f"*Notaría Pública No. 3 — Celaya, Gto.*"
         )
-
         if checklist:
             return confirmacion + f"\n\n{checklist}"
         return confirmacion
@@ -591,19 +614,39 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
         )
 
     elif paso == "nombre_otro":
-        conversaciones[telefono] = {**estado, "paso": "telefono_otro", "nombre": msg}
-        return f"Gracias {msg.split()[0]} 😊\n¿A qué teléfono podemos contactarte? Incluye LADA\nEj: 461 123 4567"
-
-    # elif paso == "apellido_otro":
-    #     conversaciones[telefono] = {**estado, "paso": "telefono_otro", "apellido": msg}
-    #     return "¿A qué teléfono podemos contactarte? Incluye LADA\nEj: 461 123 4567"
+        msg_limpio = msg.strip()
+        if len(msg_limpio) < 3 or msg_limpio.isdigit():
+            return (
+                "Por favor escribe tu nombre completo 😊\n"
+                "Ejemplo: *Juan García López*"
+            )
+        conversaciones[telefono] = {**estado, "paso": "telefono_otro", "nombre": msg_limpio}
+        return f"Gracias {msg_limpio.split()[0]} 😊\n¿A qué teléfono podemos contactarte? Incluye LADA\nEj: 461 123 4567"
 
     elif paso == "telefono_otro":
-        conversaciones[telefono] = {**estado, "paso": "correo_otro", "telefono_contacto": msg}
-        return "¿Cuál es tu correo electrónico?\n(para enviarte la confirmación)"
+        digitos = ''.join(c for c in msg if c.isdigit())
+        if len(digitos) < 10:
+            return (
+                "Por favor escribe un número de teléfono válido de 10 dígitos 📞\n"
+                "Ejemplo: *461 123 4567*"
+            )
+        conversaciones[telefono] = {**estado, "paso": "correo_otro", "telefono_contacto": msg.strip()}
+        return "¿Cuál es tu correo electrónico?\n_(para enviarte la confirmación)_\n\n_Si no tienes correo escribe: *sin correo*_"
 
     elif paso == "correo_otro":
-        datos           = {**estado, "correo": msg}
+        msg_limpio    = msg.strip().lower()
+        sin_correo    = msg_limpio in {"sin correo", "no tengo", "no tengo correo", "no", "ninguno", "n/a", "na"}
+        tiene_formato = "@" in msg_limpio and "." in msg_limpio.split("@")[-1] if not sin_correo else True
+
+        if not sin_correo and not tiene_formato:
+            return (
+                "Por favor escribe un correo válido 📧\n"
+                "Ejemplo: *juan@gmail.com*\n\n"
+                "_Si no tienes correo escribe: *sin correo*_"
+            )
+
+        correo_final    = "" if sin_correo else msg_limpio
+        datos           = {**estado, "correo": correo_final}
         conversaciones[telefono] = {"paso": "fin"}
         nombre_completo = datos.get("nombre", "").strip()
 
@@ -612,7 +655,7 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
                 tramite_nombre="asesoría",
                 nombre=nombre_completo,
                 telefono=datos.get("telefono_contacto", ""),
-                correo=msg,
+                correo=correo_final,
                 canal="whatsapp",
                 descripcion=datos.get("descripcion", ""),
                 wa_from=telefono,
@@ -626,37 +669,55 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
             f"📝 Descripción: {datos.get('descripcion', '')}\n"
             f"👤 Nombre: {nombre_completo}\n"
             f"📞 Teléfono: {datos.get('telefono_contacto', '')}\n"
-            f"📧 Correo: {msg}\n\n"
-            f"Un asesor especializado te contactará a la brevedad para orientarte "
-            f"sobre el proceso y los requisitos de tu trámite.\n\n"
+            f"📧 Correo: {correo_final if correo_final else 'Sin correo'}\n\n"
+            f"Un asesor especializado te contactará a la brevedad.\n\n"
             f"*Notaría Pública No. 3 — Celaya, Gto.*"
         )
 
     # ── FLUJO CANCELACIÓN DE HIPOTECA ──
     elif paso == "cancelacion_nombre":
-        conversaciones[telefono] = {**estado, "paso": "cancelacion_telefono", "nombre": msg}
-        return f"Gracias {msg.split()[0]} 😊\n¿A qué teléfono podemos contactarte? Incluye LADA\nEj: 461 123 4567"
-
-    # elif paso == "cancelacion_apellido":
-    #     conversaciones[telefono] = {**estado, "paso": "cancelacion_telefono", "apellido": msg}
-    #     return "¿A qué número de teléfono podemos contactarte?\nEj: 461 123 4567"
+        msg_limpio = msg.strip()
+        if len(msg_limpio) < 3 or msg_limpio.isdigit():
+            return (
+                "Por favor escribe tu nombre completo (nombre y apellido) 😊\n"
+                "Ejemplo: *Juan García López*"
+            )
+        conversaciones[telefono] = {**estado, "paso": "cancelacion_telefono", "nombre": msg_limpio}
+        return f"Gracias {msg_limpio.split()[0]} 😊\n¿A qué teléfono podemos contactarte? Incluye LADA\nEj: 461 123 4567"
 
     elif paso == "cancelacion_telefono":
-        conversaciones[telefono] = {**estado, "paso": "cancelacion_correo", "telefono_contacto": msg}
-        return "¿Cuál es tu correo electrónico?\nLo usaremos para confirmarte tu solicitud."
+        digitos = ''.join(c for c in msg if c.isdigit())
+        if len(digitos) < 10:
+            return (
+                "Por favor escribe un número de teléfono válido de 10 dígitos 📞\n"
+                "Ejemplo: *461 123 4567*"
+            )
+        conversaciones[telefono] = {**estado, "paso": "cancelacion_correo", "telefono_contacto": msg.strip()}
+        return "¿Cuál es tu correo electrónico?\nLo usaremos para confirmarte tu solicitud.\n\n_Si no tienes correo escribe: *sin correo*_"
 
     elif paso == "cancelacion_correo":
-        datos           = {**estado, "correo": msg}
+        msg_limpio    = msg.strip().lower()
+        sin_correo    = msg_limpio in {"sin correo", "no tengo", "no tengo correo", "no", "ninguno", "n/a", "na"}
+        tiene_formato = "@" in msg_limpio and "." in msg_limpio.split("@")[-1] if not sin_correo else True
+
+        if not sin_correo and not tiene_formato:
+            return (
+                "Por favor escribe un correo válido 📧\n"
+                "Ejemplo: *juan@gmail.com*\n\n"
+                "_Si no tienes correo escribe: *sin correo*_"
+            )
+
+        correo_final    = "" if sin_correo else msg_limpio
+        datos           = {**estado, "correo": correo_final}
         nombre_completo = datos.get("nombre", "").strip()
 
-        # Crear ticket primero
         ticket_data = None
         try:
             ticket_data = await _crear_ticket_desde_bot(
                 tramite_nombre="Cancelación de hipoteca",
                 nombre=nombre_completo,
                 telefono=datos.get("telefono_contacto", ""),
-                correo=msg,
+                correo=correo_final,
                 canal="whatsapp",
                 wa_from=telefono,
             )
@@ -668,9 +729,9 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
 
         conversaciones[telefono] = {
             **datos,
-            "paso":          "cancelacion_p1",
-            "numero":        numero_ticket,
-            "ticket_id":     ticket_id,
+            "paso":            "cancelacion_p1",
+            "numero":          numero_ticket,
+            "ticket_id":       ticket_id,
             "nombre_completo": nombre_completo,
         }
 
@@ -928,31 +989,43 @@ async def _crear_ticket_desde_bot(
     from routers.tickets import crear_ticket, TicketCreate, ParteCreate
     db = get_db()
 
-    # Formatear teléfono
     tel = telefono.replace(" ", "").replace("-", "")
     if not tel.startswith("+"):
         tel = f"+521{tel}" if not tel.startswith("52") else f"+{tel}"
 
-    # Siempre Recepción
     recepcion = db.table("areas").select("id").eq("nombre", "Recepción").single().execute()
     area_id_recepcion = recepcion.data["id"] if recepcion.data else None
 
-    # Buscar trámite por slug
     slug = TRAMITE_SLUGS.get(tramite_nombre)
     if slug:
-        tramite_result = db.table("tramites_config").select("id").eq("slug", slug).limit(1).execute()
+        tramite_result = db.table("tramites_config").select(
+            "id, requiere_partes"
+        ).eq("slug", slug).limit(1).execute()
     else:
-        tramite_result = db.table("tramites_config").select("id").ilike("nombre", f"%{tramite_nombre}%").limit(1).execute()
+        tramite_result = db.table("tramites_config").select(
+            "id, requiere_partes"
+        ).ilike("nombre", f"%{tramite_nombre}%").limit(1).execute()
 
     if tramite_result.data:
-        tramite_id = tramite_result.data[0]["id"]
+        tramite_id      = tramite_result.data[0]["id"]
+        requiere_partes = tramite_result.data[0].get("requiere_partes") or []
     else:
-        tramite_result2 = db.table("tramites_config").select("id").eq("slug", "asesoria-por-asignar").single().execute()
-        tramite_id = tramite_result2.data["id"] if tramite_result2.data else None
+        tramite_result2 = db.table("tramites_config").select(
+            "id, requiere_partes"
+        ).eq("slug", "asesoria-por-asignar").single().execute()
+        tramite_id      = tramite_result2.data["id"] if tramite_result2.data else None
+        requiere_partes = tramite_result2.data.get("requiere_partes") or [] if tramite_result2.data else []
 
     if not tramite_id or not area_id_recepcion:
         print(f">>> No se encontró trámite ni área para: {tramite_nombre}")
         return {}
+
+    # Obtener el rol de la primera parte del trámite
+    rol_cliente = "solicitante"
+    if requiere_partes and len(requiere_partes) > 0:
+        rol_cliente = requiere_partes[0].get("rol", "solicitante")
+
+    print(f">>> Usando rol: {rol_cliente} para trámite: {tramite_nombre}")
 
     ticket_payload = TicketCreate(
         tramite_id=tramite_id,
@@ -960,7 +1033,7 @@ async def _crear_ticket_desde_bot(
         area_id=area_id_recepcion,
         areas_adicionales=[],
         partes=[ParteCreate(
-            rol="solicitante",  # ← cambiar de "cliente" a "solicitante"
+            rol=rol_cliente,
             nombre_completo=nombre,
             telefono=tel,
             email=correo,
@@ -978,7 +1051,6 @@ async def _crear_ticket_desde_bot(
             "descripcion": f"Descripción del cliente vía WA: {descripcion}",
         }).execute()
 
-    # Vincular conversación
     numero_wa = wa_from or tel
     if numero_wa:
         try:
