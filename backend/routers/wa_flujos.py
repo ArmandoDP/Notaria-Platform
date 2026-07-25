@@ -2,6 +2,7 @@
 wa_flujos.py — Flujos del bot de WhatsApp
 Recorrido A, B (con subflujo de cancelación) y C
 """
+from backend.services.supabase_client import get_db
 from routers.wa_state     import set_estado, fin_estado
 from routers.wa_constants import (
     MENU_TEXTO, TEXTO_ASESOR, TEXTO_NO_ENTENDI,
@@ -34,13 +35,45 @@ async def procesar_mensaje(telefono: str, msg: str, estado: dict) -> str:
     paso = estado.get("paso", "inicio")
     msg_strip = msg.strip()
 
+    if msg_strip.lower() in ("nuevo", "new"):
+        set_estado(telefono, {"paso": "menu"})
+        return MENU_TEXTO
+
+    if msg_strip.lower() in ("asesor", "ayuda", "help"):
+        fin_estado(telefono)
+        return TEXTO_ASESOR
+
     # Si el cliente escribe palabras clave — resetear al menú
     if msg_strip.lower() in ("menu", "inicio", "hola", "hi", "buenas", "buenos dias", "buenas tardes"):
         set_estado(telefono, {"paso": "menu"})
         return MENU_TEXTO
 
     # Inicio o fin — mostrar menú
-    if paso in ("inicio", "fin"):
+    if paso in ("inicio"):
+        set_estado(telefono, {"paso": "menu"})
+        return MENU_TEXTO
+
+    if paso == "fin":
+        # Buscar si tiene ticket vinculado
+        db = get_db()
+        conv = db.table("conversaciones_wa").select(
+            "ticket_id, tickets(numero)"
+        ).eq("telefono", telefono).eq("activa", True).limit(1).execute()
+        
+        numero_ticket = None
+        if conv.data and conv.data[0].get("tickets"):
+            numero_ticket = conv.data[0]["tickets"].get("numero")
+
+        if numero_ticket:
+            set_estado(telefono, {"paso": "fin"})
+            return (
+                f"Hola 👋\n\n"
+                f"Tu solicitud *{numero_ticket}* está siendo atendida por nuestro equipo.\n\n"
+                f"¿En qué más te podemos ayudar?\n\n"
+                f"• Escribe *nuevo* para hacer otra solicitud\n"
+                f"• Escribe *asesor* para hablar directamente con alguien 👤"
+            )
+        
         set_estado(telefono, {"paso": "menu"})
         return MENU_TEXTO
 
