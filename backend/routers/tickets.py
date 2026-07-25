@@ -149,6 +149,8 @@ async def crear_ticket(payload: TicketCreate):
         }).execute()
 
     # Enviar WA de confirmación
+    area_data = db.table("areas").select("nombre").eq("id", payload.area_id).single().execute()
+
     primer_telefono = next((p.telefono for p in payload.partes if p.telefono), None)
     primer_nombre   = next((p.nombre_completo for p in payload.partes if p.nombre_completo), "Cliente")
 
@@ -188,7 +190,6 @@ async def crear_ticket(payload: TicketCreate):
     try:
         from services.email_service import send_nuevo_ticket
 
-        area_data = db.table("areas").select("nombre").eq("id", payload.area_id).single().execute()
         recepcion = db.table("areas").select("id").eq("nombre", "Recepción").single().execute()
 
         primer_parte   = next((p for p in payload.partes if p.nombre_completo), None)
