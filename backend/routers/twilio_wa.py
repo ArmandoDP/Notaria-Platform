@@ -4,8 +4,8 @@ from pydantic import BaseModel
 from typing import Optional
 from services.supabase_client import get_db
 from services.twilio_service  import send_wa_recordatorio
-from routers.wa_state   import get_estado
-from routers.wa_flujos  import procesar_mensaje
+from .wa_state   import get_estado
+from .wa_flujos  import procesar_mensaje
 import os
 
 router = APIRouter()

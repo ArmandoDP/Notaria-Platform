@@ -3,12 +3,12 @@ wa_flujos.py — Flujos del bot de WhatsApp
 Recorrido A, B (con subflujo de cancelación) y C
 """
 from backend.services.supabase_client import get_db
-from routers.wa_state     import set_estado, fin_estado
-from routers.wa_constants import (
+from .wa_state     import set_estado, fin_estado
+from .wa_constants import (
     MENU_TEXTO, TEXTO_ASESOR, TEXTO_NO_ENTENDI,
     MENU_OPCIONES, CHECKLISTS
 )
-from routers.wa_helpers import (
+from .wa_helpers   import (
     es_si, es_no, es_valido_sino,
     validar_nombre, validar_telefono,
     validar_correo, es_sin_correo,

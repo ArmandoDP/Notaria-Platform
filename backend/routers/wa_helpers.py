@@ -4,7 +4,7 @@ Validaciones, normalización de números, creación de tickets
 """
 import os
 from services.supabase_client import get_db
-from routers.wa_constants import TRAMITE_SLUGS
+from .wa_constants import TRAMITE_SLUGS
 
 
 def _normalizar(msg: str) -> str:
