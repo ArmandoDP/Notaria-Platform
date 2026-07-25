@@ -820,12 +820,11 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
             return await _cancelacion_fin_titular_fallecido(telefono, datos_finales)
 
     elif paso == "compraventa_parte":
-        rol_cliente = None
         if msg.strip() == "1":
-            rol_cliente = "COMPRADOR/ADQUIRENTE"
+            rol_cliente = "comprador"
             parte_label = "Comprador"
         elif msg.strip() == "2":
-            rol_cliente = "VENDEDOR"
+            rol_cliente = "Vendedor"
             parte_label = "Vendedor"
         else:
             return (
