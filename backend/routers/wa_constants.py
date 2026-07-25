@@ -32,9 +32,9 @@ MENU_OPCIONES = {
 
 TRAMITE_SLUGS = {
     "Cancelación de hipoteca":          "cancelacion-hipoteca-bancos",
-    "Compraventa de inmueble":          "compraventa-inmueble-pf",
-    "Testamento":                       "testamento-pf",
-    "Poder notarial":                   "poder-notarial-pf",
+    "Compraventa de inmueble":          "compraventa-pf",
+    "Testamento":                       "testamento",
+    "Poder notarial":                   "poder-pf",
     "Copias certificadas o Testimonio": "nuevo-tramite-1780679314221582127",
 }
 
