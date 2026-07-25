@@ -32,15 +32,22 @@ def _msg_confirmacion(tramite: str, nombre: str, telefono: str, correo: str, par
 
 async def procesar_mensaje(telefono: str, msg: str, estado: dict) -> str:
     paso = estado.get("paso", "inicio")
+    msg_strip = msg.strip()
 
-    # ── INICIO ────────────────────────────────────────────────────────────────
-    if paso in ("inicio", "fin", "menu") or msg.strip() in ("menu", "MENU", "inicio", "hola", "Hola", "HOLA"):
+    # Si el cliente escribe palabras clave — resetear al menú
+    if msg_strip.lower() in ("menu", "inicio", "hola", "hi", "buenas", "buenos dias", "buenas tardes"):
         set_estado(telefono, {"paso": "menu"})
         return MENU_TEXTO
 
-    # ── MENÚ ──────────────────────────────────────────────────────────────────
+    # Inicio o fin — mostrar menú
+    if paso in ("inicio", "fin"):
+        set_estado(telefono, {"paso": "menu"})
+        return MENU_TEXTO
+
+    # Menú — procesar opción
     if paso == "menu":
-        opcion = msg.strip()
+        opcion = msg_strip
+        # ... resto del código del menú
 
         if opcion == "0":
             fin_estado(telefono)
