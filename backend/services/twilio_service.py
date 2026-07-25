@@ -46,6 +46,9 @@ def _from_number(area_nombre: str = None) -> str:
     numero = numero.strip().replace(" ", "")
     if numero.startswith("+52") and not numero.startswith("+521") and len(numero) == 13:
         numero = "+521" + numero[3:]
+        print(f">>> numero antes: '{numero}' len: {len(numero)}")
+        # normalización
+        print(f">>> numero después: '{numero}'")
 
     return f"whatsapp:{numero}"
 

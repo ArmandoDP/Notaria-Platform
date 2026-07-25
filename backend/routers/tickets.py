@@ -154,9 +154,8 @@ async def crear_ticket(payload: TicketCreate):
     primer_telefono = next((p.telefono for p in payload.partes if p.telefono), None)
     primer_nombre   = next((p.nombre_completo for p in payload.partes if p.nombre_completo), "Cliente")
 
-    if primer_telefono:
+    if primer_telefono and payload.canal != "whatsapp":
         try:
-            # Formatear número mexicano correctamente
             tel = primer_telefono.replace(" ", "").replace("-", "")
             if not tel.startswith("+"):
                 if tel.startswith("52"):
@@ -167,7 +166,6 @@ async def crear_ticket(payload: TicketCreate):
                     tel = f"+521{tel}"
 
             print(f">>> Intentando enviar WA a: {tel}")
-            print(f">>> Desde: {os.getenv('TWILIO_WHATSAPP_FROM')}")
 
             resultado = await send_wa_confirmacion(
                 telefono      = tel,
