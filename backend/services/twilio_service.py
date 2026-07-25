@@ -28,19 +28,26 @@ def _from_number(area_nombre: str = None) -> str:
     """
     from services.supabase_client import get_db
     
+    numero = None
+    
     if area_nombre:
         try:
             db     = get_db()
             result = db.table("areas").select("numero_twilio").eq("nombre", area_nombre).single().execute()
             if result.data and result.data.get("numero_twilio"):
                 numero = result.data["numero_twilio"]
-                return f"whatsapp:{numero}"
         except:
             pass
     
-    # Fallback — número por defecto del .env
-    numero_default = os.getenv("TWILIO_WHATSAPP_FROM", "+14155238886")
-    return f"whatsapp:{numero_default}"
+    if not numero:
+        numero = os.getenv("TWILIO_WHATSAPP_FROM", "+14155238886")
+
+    # Normalizar — Twilio necesita +521 para números mexicanos
+    numero = numero.strip().replace(" ", "")
+    if numero.startswith("+52") and not numero.startswith("+521") and len(numero) == 13:
+        numero = "+521" + numero[3:]
+
+    return f"whatsapp:{numero}"
 
 def _send_template(
     client,
