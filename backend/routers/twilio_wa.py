@@ -558,24 +558,38 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
         return "¿Cuál es tu correo electrónico?\nLo usaremos para confirmarte tu solicitud.\n\n_Si no tienes correo escribe: *sin correo*_"
 
     elif paso == "correo":
-        msg_limpio = msg.strip().lower()
-        # Si no tiene correo — continuar sin él
-        sin_correo = msg_limpio in {"sin correo", "no tengo", "no tengo correo", "no", "ninguno", "n/a", "na"}
-        # Validar formato básico de correo
+        msg_limpio    = msg.strip().lower()
+        sin_correo    = msg_limpio in {"sin correo", "no tengo", "no tengo correo", "no", "ninguno", "n/a", "na"}
         tiene_formato = "@" in msg_limpio and "." in msg_limpio.split("@")[-1] if not sin_correo else True
-        
+
         if not sin_correo and not tiene_formato:
             return (
                 "Por favor escribe un correo válido 📧\n"
                 "Ejemplo: *juan@gmail.com*\n\n"
                 "_Si no tienes correo escribe: *sin correo*_"
             )
-        
+
         correo_final = "" if sin_correo else msg_limpio
-        datos = {**estado, "correo": correo_final}
+        tramite      = estado.get("tramite", "")
+
+        # Compraventa — preguntar parte antes de crear ticket
+        if tramite == "Compraventa de inmueble":
+            conversaciones[telefono] = {
+                **estado,
+                "paso":    "compraventa_parte",
+                "correo":  correo_final,
+            }
+            return (
+                "Una última pregunta 😊\n\n"
+                "¿Eres el *COMPRADOR* o el *VENDEDOR* del inmueble?\n\n"
+                "1️⃣ Comprador\n"
+                "2️⃣ Vendedor"
+            )
+
+        # Resto de trámites — crear ticket directo
+        datos           = {**estado, "correo": correo_final}
         conversaciones[telefono] = {"paso": "fin"}
         nombre_completo = datos.get("nombre", "").strip()
-        tramite = datos.get("tramite", "")
 
         try:
             await _crear_ticket_desde_bot(
@@ -596,7 +610,7 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
             f"👤 Nombre: {nombre_completo}\n"
             f"📞 Teléfono: {datos.get('telefono_contacto', '')}\n"
             f"📧 Correo: {correo_final if correo_final else 'Sin correo'}\n\n"
-            f"Te compartimos el checklist de la documentación requerida para tu trámite, "
+            f"Te compartimos el checklist de la documentación requerida, "
             f"un asesor te contactará para continuar.\n\n"
             f"*Notaría Pública No. 3 — Celaya, Gto.*"
         )
@@ -805,6 +819,54 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
         else:
             return await _cancelacion_fin_titular_fallecido(telefono, datos_finales)
 
+    elif paso == "compraventa_parte":
+        rol_cliente = None
+        if msg.strip() == "1":
+            rol_cliente = "COMPRADOR/ADQUIRENTE"
+            parte_label = "Comprador"
+        elif msg.strip() == "2":
+            rol_cliente = "VENDEDOR"
+            parte_label = "Vendedor"
+        else:
+            return (
+                "Por favor responde *1* para Comprador o *2* para Vendedor 😊\n\n"
+                "1️⃣ Comprador\n"
+                "2️⃣ Vendedor"
+            )
+
+        datos           = {**estado, "parte": rol_cliente}
+        conversaciones[telefono] = {"paso": "fin"}
+        nombre_completo = datos.get("nombre", "").strip()
+        correo_final    = datos.get("correo", "")
+
+        try:
+            await _crear_ticket_desde_bot(
+                tramite_nombre="Compraventa de inmueble",
+                nombre=nombre_completo,
+                telefono=datos.get("telefono_contacto", ""),
+                correo=correo_final,
+                canal="whatsapp",
+                wa_from=telefono,
+                rol_override=rol_cliente,
+            )
+        except Exception as e:
+            print(f">>> Error creando ticket compraventa: {e}")
+
+        checklist = CHECKLISTS.get("Compraventa de inmueble", "")
+        confirmacion = (
+            f"Tu solicitud fue recibida ✅\n\n"
+            f"📋 Trámite: Compraventa de inmueble\n"
+            f"👤 Nombre: {nombre_completo} _{parte_label}_\n"
+            f"📞 Teléfono: {datos.get('telefono_contacto', '')}\n"
+            f"📧 Correo: {correo_final if correo_final else 'Sin correo'}\n\n"
+            f"Te compartimos el checklist de documentación requerida, "
+            f"un asesor te contactará para continuar.\n\n"
+            f"*Notaría Pública No. 3 — Celaya, Gto.*"
+        )
+        if checklist:
+            return confirmacion + f"\n\n{checklist}"
+        return confirmacion
+    
     # Fallback
     conversaciones[telefono] = {"paso": "menu"}
     return MENU_TEXTO
@@ -985,6 +1047,7 @@ async def _crear_ticket_desde_bot(
     canal: str = "whatsapp",
     descripcion: str = "",
     wa_from: str = "",
+    rol_override: str = None,
 ) -> dict:
     from routers.tickets import crear_ticket, TicketCreate, ParteCreate
     db = get_db()
@@ -1021,9 +1084,12 @@ async def _crear_ticket_desde_bot(
         return {}
 
     # Obtener el rol de la primera parte del trámite
-    rol_cliente = "solicitante"
-    if requiere_partes and len(requiere_partes) > 0:
-        rol_cliente = requiere_partes[0].get("rol", "solicitante")
+    rol_cliente = rol_override  # usar override si existe
+    if not rol_cliente:
+        if requiere_partes and len(requiere_partes) > 0:
+            rol_cliente = requiere_partes[0].get("rol", "solicitante")
+        else:
+            rol_cliente = "solicitante"
 
     print(f">>> Usando rol: {rol_cliente} para trámite: {tramite_nombre}")
 
