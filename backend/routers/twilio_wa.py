@@ -8,26 +8,41 @@ from twilio.rest import Client
 import os
 
 router = APIRouter()
+# Estado temporal para cuando la conversación aún no existe en BD
+_estados_temp: dict = {}
+
+def set_estado(db, telefono: str, estado: dict):
+    try:
+        # Intentar actualizar primero
+        result = db.table("conversaciones_wa").update({
+            "bot_estado": estado
+        }).eq("telefono", telefono).eq("activa", True).execute()
+        
+        if result.data:
+            print(f">>> Estado guardado para {telefono}: {estado.get('paso')}")
+        else:
+            # La conversación aún no existe — guardar en memoria temporal
+            _estados_temp[telefono] = estado
+            print(f">>> Estado guardado en memoria para {telefono}: {estado.get('paso')}")
+    except Exception as e:
+        print(f">>> Error guardando estado bot: {e}")
+        _estados_temp[telefono] = estado
+
 def get_estado(db, telefono: str) -> dict:
+    # Primero revisar memoria temporal
+    if telefono in _estados_temp:
+        return _estados_temp[telefono]
     try:
         result = db.table("conversaciones_wa").select("bot_estado").eq(
             "telefono", telefono
         ).eq("activa", True).limit(1).execute()
         if result.data and result.data[0].get("bot_estado"):
-            return result.data[0]["bot_estado"] or {"paso": "inicio"}
+            estado = result.data[0]["bot_estado"]
+            if estado:  # no vacío
+                return estado
     except:
         pass
     return {"paso": "inicio"}
-
-def set_estado(db, telefono: str, estado: dict):
-    try:
-        result = db.table("conversaciones_wa").update({
-            "bot_estado": estado
-        }).eq("telefono", telefono).eq("activa", True).execute()
-        if not result.data:
-            print(f">>> Warning: no se actualizó bot_estado para {telefono}")
-    except Exception as e:
-        print(f">>> Error guardando estado bot: {e}")
 
 class RecordatorioRequest(BaseModel):
     ticket_id:             str
