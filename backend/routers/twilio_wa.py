@@ -8,7 +8,26 @@ from twilio.rest import Client
 import os
 
 router = APIRouter()
-conversaciones: dict = {}
+def get_estado(db, telefono: str) -> dict:
+    try:
+        result = db.table("conversaciones_wa").select("bot_estado").eq(
+            "telefono", telefono
+        ).eq("activa", True).limit(1).execute()
+        if result.data and result.data[0].get("bot_estado"):
+            return result.data[0]["bot_estado"] or {"paso": "inicio"}
+    except:
+        pass
+    return {"paso": "inicio"}
+
+def set_estado(db, telefono: str, estado: dict):
+    try:
+        result = db.table("conversaciones_wa").update({
+            "bot_estado": estado
+        }).eq("telefono", telefono).eq("activa", True).execute()
+        if not result.data:
+            print(f">>> Warning: no se actualizó bot_estado para {telefono}")
+    except Exception as e:
+        print(f">>> Error guardando estado bot: {e}")
 
 class RecordatorioRequest(BaseModel):
     ticket_id:             str
@@ -132,8 +151,10 @@ async def webhook_whatsapp(request: Request):
     # Procesar bot solo si es Recepción
     texto_respuesta = ""
     if es_recepcion:
-        estado          = conversaciones.get(from_number, {"paso": "inicio"})
-        texto_respuesta = await procesar_mensaje(from_number, body, estado)
+        db_local        = get_db()
+        estado          = get_estado(db_local, from_number)
+        texto_respuesta = await procesar_mensaje(from_number, body, estado, db_local)
+        set_estado(db_local, from_number, estado)
     else:
         # Los otros números solo reciben — sin bot automático
         # Solo notificar al área correspondiente
@@ -439,13 +460,13 @@ def es_valido_sino(msg: str) -> bool:
 # BOT — Flujo principal
 # ─────────────────────────────────────────────
 
-async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
+async def procesar_mensaje(telefono: str, mensaje: str, estado: dict, db=None) -> str:
     paso = estado.get("paso", "inicio")
     msg  = mensaje.strip()
 
     # Palabras clave globales
     if msg.lower() in ["nuevo", "nueva solicitud", "otro tramite", "otro trámite"]:
-        conversaciones[telefono] = {"paso": "menu"}
+        set_estado(db, telefono, {"paso": "menu"})
         return MENU_TEXTO
 
     if msg.lower() in ["asesor", "hablar con asesor", "ayuda", "help"]:
@@ -478,17 +499,17 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
         except Exception as e:
             print(f">>> Error verificando ticket activo: {e}")
 
-        conversaciones[telefono] = {"paso": "menu"}
+        set_estado(db, telefono, {"paso": "menu"})
         return MENU_TEXTO
 
     # Reinicio con hola
     if msg.lower() in ["hola", "hi", "buenas", "buenos días", "menu", "menú", "inicio", "reiniciar"]:
-        conversaciones[telefono] = {"paso": "menu"}
+        set_estado(db, telefono, {"paso": "menu"})
         return MENU_TEXTO
 
     # Inicio
     if paso == "inicio":
-        conversaciones[telefono] = {"paso": "menu"}
+        set_estado(db, telefono, {"paso": "menu"})
         return MENU_TEXTO
 
     # ── MENÚ ──
@@ -867,7 +888,7 @@ async def procesar_mensaje(telefono: str, mensaje: str, estado: dict) -> str:
         return confirmacion
     
     # Fallback
-    conversaciones[telefono] = {"paso": "menu"}
+    set_estado(db, telefono, {"paso": "menu"})
     return MENU_TEXTO
 
 
