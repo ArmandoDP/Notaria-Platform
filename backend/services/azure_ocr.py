@@ -339,6 +339,12 @@ async def analizar_documento(
     texto = await extraer_texto_azure(contenido, content_type, modelo)
     print(f">>> Texto extraído: {len(texto)} chars")
 
+    # Si no extrajo nada con el modelo principal, intentar con prebuilt-read
+    if len(texto) < 10 and modelo != "prebuilt-read":
+        print(f">>> Fallback a prebuilt-read")
+        texto = await extraer_texto_azure(contenido, content_type, "prebuilt-read")
+        print(f">>> Texto con fallback: {len(texto)} chars")
+
     # 2. Preparar imagen en base64 si es imagen
     imagen_b64 = None
     if content_type.startswith("image/"):
