@@ -3,12 +3,13 @@ from typing import Optional
 
 # ─── Content SIDs de plantillas aprobadas por Meta ───────────────────────────
 # Estos se actualizan cuando Meta apruebe las plantillas en Twilio
-TEMPLATES = {
-    "bienvenida":              os.getenv("TWILIO_TEMPLATE_BIENVENIDA",     ""),
-    "confirmacion_solicitud":  os.getenv("TWILIO_TEMPLATE_CONFIRMACION",   ""),
-    "recordatorio_documentos": os.getenv("TWILIO_TEMPLATE_RECORDATORIO",   ""),
-    "link_carga":              os.getenv("TWILIO_TEMPLATE_LINK_CARGA",     ""),
-}
+def get_templates() -> dict:
+    return {
+        "bienvenida":              os.getenv("TWILIO_TEMPLATE_BIENVENIDA",     ""),
+        "confirmacion_solicitud":  os.getenv("TWILIO_TEMPLATE_CONFIRMACION",   ""),
+        "recordatorio_documentos": os.getenv("TWILIO_TEMPLATE_RECORDATORIO",   ""),
+        "link_carga":              os.getenv("TWILIO_TEMPLATE_LINK_CARGA",     ""),
+    }
 
 def _get_client():
     try:
@@ -63,7 +64,7 @@ def _send_template(
     Envía un mensaje usando plantilla aprobada por Meta.
     Si la plantilla no está configurada aún, usa body= como fallback (sandbox).
     """
-    content_sid = TEMPLATES.get(template_key, "")
+    content_sid = get_templates().get(template_key, "")
     
     if content_sid:
         # Producción — usar plantilla aprobada por Meta

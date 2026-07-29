@@ -129,7 +129,6 @@ async def webhook_whatsapp(request: Request):
         media_type="application/xml"
     )
 
-
 @router.post("/enviar")
 async def enviar_mensaje_manual(request: Request):
     data     = await request.json()
@@ -146,9 +145,11 @@ async def enviar_mensaje_manual(request: Request):
     numero_from = None
     if conv_id:
         try:
+            print(f">>> conv_id recibido: '{conv_id}'")
             conv = db.table("conversaciones_wa").select(
-                "area_id, areas(numero_twilio)"
+                "area_id, areas(nombre, numero_twilio)"
             ).eq("id", conv_id).single().execute()
+            print(f">>> área de la conv: {conv.data}")
             if conv.data and conv.data.get("areas"):
                 numero_from = conv.data["areas"].get("numero_twilio")
         except Exception as e:
@@ -169,9 +170,14 @@ async def enviar_mensaje_manual(request: Request):
         numero_from = os.getenv("TWILIO_WHATSAPP_FROM", "+524613140516")
 
     # Normalizar números
+    # Normalizar destino — también necesita +521
     tel_destino = telefono.replace(" ", "").replace("-", "")
     if not tel_destino.startswith("+"):
         tel_destino = f"+521{tel_destino}"
+    elif tel_destino.startswith("+52") and not tel_destino.startswith("+521") and len(tel_destino) == 13:
+        tel_destino = "+521" + tel_destino[3:]
+
+    print(f">>> tel_destino normalizado: '{tel_destino}'")
 
     # Twilio necesita +521 para números mexicanos
     numero_from_twilio = numero_from.strip().replace(" ", "")
@@ -179,20 +185,24 @@ async def enviar_mensaje_manual(request: Request):
         numero_from_twilio = "+521" + numero_from_twilio[3:]
 
     print(f">>> Enviando WA desde {numero_from_twilio} a {tel_destino}: {mensaje[:50]}")
+    print(f">>> numero_from BD: '{numero_from}' len: {len(numero_from)}")
+    print(f">>> numero_from_twilio: '{numero_from_twilio}'")
 
     from services.twilio_service import _get_client
     client = _get_client()
     if client:
         try:
-            client.messages.create(
-                from_=f"whatsapp:{numero_from_twilio}",
-                to=f"whatsapp:{tel_destino}",
-                body=mensaje
+            print(f">>> from_ que se manda a Twilio: 'whatsapp:{numero_from_twilio}'")
+            print(f">>> to que se manda a Twilio: 'whatsapp:{tel_destino}'")
+            msg = client.messages.create(
+                messaging_service_sid = "MG7ca45cdeaa2203e475f92e4a97f9c63d",
+                to                    = f"whatsapp:{tel_destino}",
+                body                  = mensaje
             )
-            print(f">>> WA enviado exitosamente")
+            print(f">>> OK — SID: {msg.sid}")
         except Exception as e:
-            print(f">>> Error enviando WA: {e}")
-            raise HTTPException(500, f"Error enviando WhatsApp: {str(e)}")
+            print(f">>> Error code: {getattr(e, 'code', 'N/A')}")
+            print(f">>> Error msg: {str(e)}")
 
     if conv_id:
         db.table("mensajes_wa").insert({
@@ -207,6 +217,115 @@ async def enviar_mensaje_manual(request: Request):
 
     return {"ok": True}
 
+@router.post("/nueva-conversacion")
+async def nueva_conversacion(request: Request):
+    print(">>> Entrando a nueva-conversacion")
+    try:
+        data     = await request.json()
+        print(f">>> Data recibida: {data}")
+        
+        telefono = data.get("telefono", "").strip()
+        nombre   = data.get("nombre", "").strip()
+        print(f">>> telefono: {telefono}, nombre: {nombre}")
+
+        tel = telefono.replace(" ", "").replace("-", "")
+        if not tel.startswith("+"):
+            tel = f"+521{tel}"
+        print(f">>> tel normalizado: {tel}")
+
+        db = get_db()
+        print(">>> db obtenido")
+
+        recepcion = db.table("areas").select("id, numero_twilio").eq(
+            "nombre", "Recepción"
+        ).single().execute()
+        print(f">>> recepcion: {recepcion.data}")
+
+        if not recepcion.data:
+            raise HTTPException(500, "No se encontró el área de Recepción")
+
+        area_id     = recepcion.data["id"]
+        numero_from = recepcion.data["numero_twilio"]
+        print(f">>> area_id: {area_id}, numero_from: {numero_from}")
+
+        numero_from_twilio = numero_from.strip().replace(" ", "")
+        if numero_from_twilio.startswith("+52") and not numero_from_twilio.startswith("+521") and len(numero_from_twilio) == 13:
+            numero_from_twilio = "+521" + numero_from_twilio[3:]
+        print(f">>> numero_from_twilio: {numero_from_twilio}")
+
+        from services.twilio_service import _get_client, get_templates
+        client = _get_client()
+        print(f">>> client: {client}")
+
+        content_sid = get_templates().get("bienvenida", "")
+        print(f">>> content_sid: '{content_sid}'")
+        if not content_sid:
+            raise HTTPException(500, "Plantilla de bienvenida no configurada")
+
+        try:
+            msg = client.messages.create(
+                from_                = f"whatsapp:{numero_from_twilio}",
+                to                   = f"whatsapp:{tel}",
+                content_sid          = content_sid,
+                content_variables    = f'{{"1": "{nombre or "Cliente"}"}}'
+            )
+            print(f">>> Nueva conversación iniciada: {msg.sid}")
+        except Exception as e:
+            print(f">>> Error iniciando conversación: {e}")
+            raise HTTPException(500, f"Error enviando mensaje: {str(e)}")
+
+        # Crear conversación en BD
+        tel_normalizado = tel.replace("+521", "+52")
+        conv_result = db.table("conversaciones_wa").select("id").eq(
+            "telefono", tel_normalizado
+        ).eq("area_id", area_id).eq("activa", True).limit(1).execute()
+
+        if conv_result.data:
+            conv_id = conv_result.data[0]["id"]
+        else:
+            nueva = db.table("conversaciones_wa").insert({
+                "telefono":          tel.replace("+521", "+52"),
+                "nombre":            nombre or tel,
+                "area_id":           area_id,
+                "ultimo_mensaje":    "Bienvenida enviada",
+                "ultimo_mensaje_at": "now()",
+                "no_leidos":         0,
+                "activa":            True,
+            }).execute()
+            conv_id = nueva.data[0]["id"] if nueva.data else None
+
+        # Guardar mensaje saliente
+        if conv_id:
+            db.table("mensajes_wa").insert({
+                "conversacion_id": conv_id,
+                "direccion":       "saliente",
+                "contenido":       (
+                    f"Bienvenido a la *Notaría Pública No. 3* de Celaya, Guanajuato 🏛️\n"
+                    f"Soy *N3 AI*, el asistente de Inteligencia Artificial de la notaría.\n\n"
+                    f"¿En qué podemos ayudarte? Escribe el número:\n\n"
+                    f"1️⃣ Cancelación de hipoteca\n"
+                    f"2️⃣ Compraventa de un inmueble\n"
+                    f"3️⃣ Testamento\n"
+                    f"4️⃣ Poder notarial\n"
+                    f"5️⃣ Copias certificadas o Testimonio\n"
+                    f"6️⃣ Otros: Donaciones, Actos de Sociedades, etc.\n\n"
+                    f"0️⃣ Hablar con un asesor"
+                ),
+            }).execute()
+
+        # Regresar conversación con área
+        conv = db.table("conversaciones_wa").select(
+            "*, areas(nombre, color_hex)"
+        ).eq("id", conv_id).single().execute()
+
+        return conv.data
+    except HTTPException:
+        raise
+    except Exception as e:
+        print(f">>> Error completo nueva-conversacion: {e}")
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(500, str(e))
 
 @router.post("/recordatorio")
 async def enviar_recordatorio(payload: RecordatorioRequest):
