@@ -3,9 +3,11 @@ import zipfile
 import io
 import asyncio
 import uuid
+import httpx
 
 from typing import Optional
 from fastapi.responses import StreamingResponse
+from fastapi.responses import Response as HTTPResponse
 from fastapi import APIRouter, UploadFile, File, Form, HTTPException
 from services.azure_storage import upload_to_blob
 from services.azure_ai import generar_alerta_ia
@@ -195,85 +197,68 @@ async def subir_documento(
 
 
 async def _analizar_y_actualizar(
-    doc_id: str,
-    blob_url: str,
-    nombre_doc: str,
+    doc_id:               str,
+    blob_url:             str,
+    nombre_doc:           str,
     descripcion_vigencia: str,
-    ticket_id: str,
-    parte_id: str | None = None,
+    ticket_id:            str,
+    parte_id:             str | None = None,
 ):
-    """Analiza el documento con IA y actualiza el estado en BD"""
+    db = get_db()
     try:
-        db = get_db()
+        # Descargar el archivo desde Azure Blob
+        async with httpx.AsyncClient(timeout=60) as client:
+            resp = await client.get(blob_url)
+            contenido    = resp.content
+            content_type = resp.headers.get("content-type", "application/octet-stream")
+
+        # Detectar tipo por nombre del documento
+        nombre_lower = nombre_doc.lower()
+        if any(x in nombre_lower for x in ["ine", "credencial"]):
+            tipo = "ine"
+        elif "curp" in nombre_lower:
+            tipo = "curp"
+        elif any(x in nombre_lower for x in ["fiscal", "sat", "rfc"]):
+            tipo = "constancia_fiscal"
+        elif any(x in nombre_lower for x in ["domicilio", "comprobante"]):
+            tipo = "comprobante_domicilio"
+        elif "nacimiento" in nombre_lower:
+            tipo = "acta_nacimiento"
+        elif "matrimonio" in nombre_lower:
+            tipo = "acta_matrimonio"
+        elif any(x in nombre_lower for x in ["identificacion", "identificación"]):
+            tipo = "identificacion_oficial"
+        else:
+            tipo = "default"
 
         from services.azure_ocr import analizar_documento
-        resultado = await analizar_documento(blob_url, nombre_doc, descripcion_vigencia)
+        resultado = await analizar_documento(
+            contenido            = contenido,
+            content_type         = content_type,
+            tipo                 = tipo,
+            descripcion_vigencia = descripcion_vigencia,
+            nombre_archivo       = nombre_doc,
+        )
 
-        print(f">>> Resultado completo: {resultado}")  # ← agrega esto
-
-        # Mapear estado IA a estado del documento
-        estado_map = {
-            "validado":  "validado",
-            "rechazado": "rechazado",
-            "revisar":   "ocr_procesado",
-            "error":     "recibido",
-        }
-        nuevo_estado = estado_map.get(resultado["estado_ia"], "ocr_procesado")
-
-        # Actualizar documento en BD
-        update_result = db.table("documentos").update({
-            "estado":    nuevo_estado,
-            "datos_ocr": {
-                "campos":       resultado["campos_extraidos"],
-                "validaciones": resultado["validaciones"],
-                "estado_ia":    resultado["estado_ia"],
-                "mensaje_ia":   resultado["mensaje_ia"],
-                "confianza":    resultado["confianza"],
-                "tipo_doc":     resultado["tipo_detectado"],
-            }
+        # Actualizar en Supabase
+        db.table("documentos").update({
+            "estado":    resultado["estado_ia"],
+            "datos_ocr": resultado,
         }).eq("id", doc_id).execute()
 
-        print(f">>> Update result: {update_result.data}")
-
-        # Obtener área del ticket para notificar
-        ticket = db.table("tickets").select("area_id, numero").eq("id", ticket_id).single().execute()
-        if ticket.data:
-            usuarios = db.table("usuarios_sistema").select("id").eq(
-                "area_id", ticket.data["area_id"]
-            ).eq("activo", True).execute().data or []
-
-            # Tipo y título según resultado IA
-            if resultado["estado_ia"] == "rechazado":
-                tipo   = "doc_rechazado"
-                titulo = f"⚠ Documento rechazado — {ticket.data['numero']}"
-                desc   = f"{nombre_doc}: {resultado['mensaje_ia']}"
-            elif resultado["estado_ia"] == "validado":
-                tipo   = "doc_validado"
-                titulo = f"✅ Documento validado — {ticket.data['numero']}"
-                desc   = f"{nombre_doc} validado por IA"
-            else:
-                tipo   = "doc_subido"
-                titulo = f"📎 Nuevo documento — {ticket.data['numero']}"
-                desc   = f"El cliente subió: {nombre_doc}"
-
-            notifs = [{"usuario_id": u["id"], "tipo": tipo, "titulo": titulo, "descripcion": desc, "ticket_id": ticket_id} for u in usuarios]
-            if notifs:
-                db.table("notificaciones").insert(notifs).execute()
-
-        # Registrar evento con resultado
-        db.table("ticket_eventos").insert({
-            "ticket_id":   ticket_id,
-            "tipo":        "doc_analizado",
-            "descripcion": f"IA analizó {nombre_doc}: {resultado['mensaje_ia']}",
-        }).execute()
-
-        # Verificar si la parte completó todos sus documentos
+        # Verificar parte completa
         await verificar_y_notificar_parte_completa(ticket_id, parte_id, db)
 
         print(f">>> Doc {doc_id} analizado: {resultado['estado_ia']} — {resultado['mensaje_ia']}")
 
     except Exception as e:
-        print(f">>> Error analizando doc {doc_id}: {e}")
+        import traceback
+        print(f">>> ERROR en _analizar_y_actualizar: {e}")
+        traceback.print_exc()
+        db.table("documentos").update({
+            "estado":    "revision_requerida",
+            "datos_ocr": {"error": str(e), "tipo_doc": "default", "campos": {}},
+        }).eq("id", doc_id).execute()
 
 
 @router.patch("/{doc_id}/validar")
@@ -376,6 +361,32 @@ async def descargar_expediente(ticket_id: str):
         media_type="application/zip",
         headers={"Content-Disposition": f"attachment; filename={numero_ticket}.zip"}
     )
+
+@router.get("/generar-solicitud/{ticket_id}")
+async def generar_solicitud(
+    ticket_id: str,
+    parte_id:  str = None,
+    doc_id:    str = None,
+    formato:   str = "docx",
+):
+    try:
+        from services.doc_generator import generar_solicitud_parte
+        contenido = await generar_solicitud_parte(
+            ticket_id = ticket_id,
+            parte_id  = parte_id,
+            formato   = formato,
+        )
+        content_type = "application/vnd.openxmlformats-officedocument.wordprocessingml.document" if formato == "docx" else "application/pdf"
+        filename     = f"solicitud_{ticket_id[:8]}.{formato}"
+        return HTTPResponse(
+            content     = contenido,
+            media_type  = content_type,
+            headers     = {"Content-Disposition": f"attachment; filename={filename}"}
+        )
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        raise HTTPException(500, str(e))
 
 @router.post("/upload-parte")
 async def upload_por_parte(

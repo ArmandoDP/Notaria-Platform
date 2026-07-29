@@ -1,290 +1,409 @@
-from azure.ai.documentintelligence import DocumentIntelligenceClient
-from azure.core.credentials import AzureKeyCredential
-from datetime import datetime, timedelta
-import os, re
+import os
+import json
+import base64
+import httpx
+from typing import Optional
 
-def get_ocr_client():
-    endpoint = os.getenv("AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT")
-    key      = os.getenv("AZURE_DOCUMENT_INTELLIGENCE_KEY")
-    return DocumentIntelligenceClient(endpoint, AzureKeyCredential(key))
+# ── Configuración Azure ───────────────────────────────────────────────────────
+AZURE_ENDPOINT   = os.getenv("AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT")
+AZURE_KEY        = os.getenv("AZURE_DOCUMENT_INTELLIGENCE_KEY")
+AZURE_OAI_BASE   = os.getenv("AZURE_OPENAI_ENDPOINT")
+AZURE_OAI_KEY    = os.getenv("AZURE_OPENAI_KEY")
+AZURE_OAI_DEPLOY = os.getenv("AZURE_OPENAI_DEPLOYMENT", "notaria-ai")
 
-# ─── Reglas de vigencia por tipo de documento ───────────────────────────────
+# ── Documentos permanentes — sin validación de vigencia ───────────────────────
+DOCS_PERMANENTES = {"acta_nacimiento", "acta_matrimonio", "escritura", "poder_notarial", "acta_constitutiva"}
 
+# ── Reglas de vigencia por tipo ───────────────────────────────────────────────
 REGLAS_VIGENCIA = {
-    "ine":                    {"meses": None,  "modelo": "prebuilt-idDocument", "usa_expiry": True},
-    "ife":                    {"meses": None,  "modelo": "prebuilt-idDocument", "usa_expiry": True},
-    "pasaporte":              {"meses": None,  "modelo": "prebuilt-idDocument", "usa_expiry": True},
-    "comprobante_domicilio":  {"meses": 3,     "modelo": "prebuilt-read",       "usa_expiry": False},
-    "csf":                    {"meses": 3,     "modelo": "prebuilt-read",       "usa_expiry": False},
+    "ine":                    {"meses": None,  "modelo": "prebuilt-idDocument", "usa_expiry": True },
+    "curp":                   {"meses": 6,     "modelo": "prebuilt-read",       "usa_expiry": False},
     "constancia_fiscal":      {"meses": 3,     "modelo": "prebuilt-read",       "usa_expiry": False},
+    "comprobante_domicilio":  {"meses": 3,     "modelo": "prebuilt-read",       "usa_expiry": False},
     "acta_nacimiento":        {"meses": None,  "modelo": "prebuilt-read",       "usa_expiry": False},
     "acta_matrimonio":        {"meses": None,  "modelo": "prebuilt-read",       "usa_expiry": False},
-    "estado_cuenta":          {"meses": 3,     "modelo": "prebuilt-read",       "usa_expiry": False},
-    "escritura":              {"meses": None,  "modelo": "prebuilt-layout",     "usa_expiry": False},
+    "identificacion_oficial": {"meses": None,  "modelo": "prebuilt-idDocument", "usa_expiry": True },
+    "pasaporte":              {"meses": None,  "modelo": "prebuilt-idDocument", "usa_expiry": True },
+    "acta_constitutiva":      {"meses": None,  "modelo": "prebuilt-read",       "usa_expiry": False},
     "poder_notarial":         {"meses": None,  "modelo": "prebuilt-read",       "usa_expiry": False},
     "default":                {"meses": None,  "modelo": "prebuilt-read",       "usa_expiry": False},
 }
 
-def detectar_tipo_documento(nombre_doc: str) -> str:
-    nombre = nombre_doc.lower()
-    if any(x in nombre for x in ["ine", "ife", "credencial"]):
-        return "ine"
-    if "pasaporte" in nombre:
-        return "pasaporte"
-    if any(x in nombre for x in ["comprobante", "domicilio", "cfe", "telmex", "agua", "predial", "gas", "telefon"]):
-        return "comprobante_domicilio"
-    if any(x in nombre for x in ["csf", "constancia", "fiscal", "sat"]):
-        return "csf"
-    if any(x in nombre for x in ["acta nacimiento", "acta de nacimiento"]):
-        return "acta_nacimiento"
-    if any(x in nombre for x in ["acta matrimonio", "acta de matrimonio"]):
-        return "acta_matrimonio"
-    if any(x in nombre for x in ["estado de cuenta", "estado cuenta"]):
-        return "estado_cuenta"
-    if "escritura" in nombre:
-        return "escritura"
-    if "poder" in nombre:
-        return "poder_notarial"
-    return "default"
+# ── Prompts de extracción por tipo de documento ───────────────────────────────
+PROMPTS_EXTRACCION = {
+    "ine": """Eres un extractor de datos notariales mexicano. Analiza esta Credencial para Votar (INE/IFE) y extrae TODOS los campos disponibles.
 
-def extraer_fecha_de_texto(texto: str) -> datetime | None:
-    """Extrae la primera fecha válida del texto OCR"""
-    patrones = [
-        r'\b(\d{1,2})[/\-\.](\d{1,2})[/\-\.](\d{4})\b',   # DD/MM/YYYY
-        r'\b(\d{4})[/\-\.](\d{1,2})[/\-\.](\d{1,2})\b',   # YYYY/MM/DD
-        r'\b(\d{1,2})\s+de\s+(\w+)\s+de\s+(\d{4})\b',      # DD de MES de YYYY
-    ]
-    meses_es = {
-        "enero":1,"febrero":2,"marzo":3,"abril":4,"mayo":5,"junio":6,
-        "julio":7,"agosto":8,"septiembre":9,"octubre":10,"noviembre":11,"diciembre":12
-    }
+Devuelve SOLO un JSON con esta estructura exacta (sin markdown, sin explicaciones):
+{
+  "tipo_detectado": "ine",
+  "confianza_general": 0.0-1.0,
+  "campos": {
+    "ine.nombre": {"valor": "", "confianza": 0.0, "critico": true},
+    "ine.apellido_paterno": {"valor": "", "confianza": 0.0, "critico": true},
+    "ine.apellido_materno": {"valor": "", "confianza": 0.0, "critico": true},
+    "ine.curp": {"valor": "", "confianza": 0.0, "critico": true},
+    "ine.clave_elector": {"valor": "", "confianza": 0.0, "critico": false},
+    "ine.fecha_nacimiento": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": true},
+    "ine.sexo": {"valor": "H o M", "confianza": 0.0, "critico": false},
+    "ine.domicilio": {"valor": "", "confianza": 0.0, "critico": false},
+    "ine.seccion": {"valor": "", "confianza": 0.0, "critico": false},
+    "ine.vigencia": {"valor": "AAAA", "confianza": 0.0, "critico": true},
+    "ine.cic_ocr": {"valor": "", "confianza": 0.0, "critico": false},
+    "ine.emision": {"valor": "", "confianza": 0.0, "critico": false}
+  },
+  "vigente": true,
+  "observaciones": ""
+}
+Reglas:
+- Nombres en MAYÚSCULAS con acentos
+- CURP: exactamente 18 caracteres alfanuméricos
+- Fecha en formato ISO 8601 (AAAA-MM-DD)
+- Si no encuentras un campo, deja valor vacío y confianza 0.0
+- Si la INE está vencida (vigencia < año actual), vigente = false""",
 
-    fechas_encontradas = []
+    "curp": """Eres un extractor de datos notariales mexicano. Analiza esta Constancia de CURP y extrae todos los campos.
 
-    for patron in patrones[:2]:
-        for m in re.finditer(patron, texto):
-            try:
-                g = m.groups()
-                if len(g[0]) == 4:
-                    fecha = datetime(int(g[0]), int(g[1]), int(g[2]))
-                else:
-                    fecha = datetime(int(g[2]), int(g[1]), int(g[0]))
-                fechas_encontradas.append(fecha)
-            except:
-                pass
+Devuelve SOLO un JSON (sin markdown):
+{
+  "tipo_detectado": "curp",
+  "confianza_general": 0.0-1.0,
+  "campos": {
+    "curp.clave": {"valor": "", "confianza": 0.0, "critico": true},
+    "curp.nombre": {"valor": "", "confianza": 0.0, "critico": true},
+    "curp.apellido_paterno": {"valor": "", "confianza": 0.0, "critico": true},
+    "curp.apellido_materno": {"valor": "", "confianza": 0.0, "critico": true},
+    "curp.sexo": {"valor": "H o M", "confianza": 0.0, "critico": false},
+    "curp.fecha_nacimiento": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": true},
+    "curp.entidad_nacimiento": {"valor": "", "confianza": 0.0, "critico": false},
+    "curp.nacionalidad": {"valor": "", "confianza": 0.0, "critico": false},
+    "curp.folio": {"valor": "", "confianza": 0.0, "critico": false},
+    "curp.fecha_emision": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": false}
+  },
+  "vigente": true,
+  "observaciones": ""
+}
+Reglas:
+- CURP: exactamente 18 caracteres
+- Nombres en MAYÚSCULAS con acentos
+- Fechas en ISO 8601""",
 
-    for m in re.finditer(patrones[2], texto, re.IGNORECASE):
-        try:
-            dia, mes_str, anio = m.groups()
-            mes = meses_es.get(mes_str.lower())
-            if mes:
-                fechas_encontradas.append(datetime(int(anio), mes, int(dia)))
-        except:
-            pass
+    "constancia_fiscal": """Eres un extractor de datos notariales mexicano. Analiza esta Constancia de Situación Fiscal del SAT y extrae todos los campos.
 
-    # Retornar la fecha más reciente que no sea futura lejana
-    hoy = datetime.now()
-    fechas_validas = [f for f in fechas_encontradas if f.year >= 2000 and f <= datetime(hoy.year + 2, 12, 31)]
-    return max(fechas_validas) if fechas_validas else None
+Devuelve SOLO un JSON (sin markdown):
+{
+  "tipo_detectado": "constancia_fiscal",
+  "confianza_general": 0.0-1.0,
+  "campos": {
+    "fiscal.rfc": {"valor": "", "confianza": 0.0, "critico": true},
+    "fiscal.nombre_razon_social": {"valor": "", "confianza": 0.0, "critico": true},
+    "fiscal.id_cif": {"valor": "", "confianza": 0.0, "critico": false},
+    "fiscal.regimen": {"valor": "", "confianza": 0.0, "critico": true},
+    "fiscal.estatus_padron": {"valor": "ACTIVO o SUSPENDIDO", "confianza": 0.0, "critico": true},
+    "fiscal.domicilio": {"valor": "", "confianza": 0.0, "critico": true},
+    "fiscal.cp": {"valor": "", "confianza": 0.0, "critico": true},
+    "fiscal.fecha_inicio_ops": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": false},
+    "fiscal.fecha_actualizacion": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": false},
+    "fiscal.fecha_emision": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": false}
+  },
+  "vigente": true,
+  "observaciones": ""
+}
+Reglas:
+- RFC: 12 caracteres para personas morales, 13 para físicas
+- Si la fecha de emisión es mayor a 3 meses, vigente = false""",
 
-def validar_vigencia(fecha: datetime, meses: int) -> dict:
-    """Valida si una fecha está dentro del rango permitido"""
-    hoy     = datetime.now()
-    limite  = hoy - timedelta(days=meses * 30)
-    if fecha < limite:
-        return {
-            "valido":  False,
-            "mensaje": f"Documento vencido — emitido hace más de {meses} meses ({fecha.strftime('%d/%m/%Y')})"
-        }
-    return {"valido": True, "mensaje": f"Vigente — emitido el {fecha.strftime('%d/%m/%Y')}"}
+    "comprobante_domicilio": """Eres un extractor de datos notariales mexicano. Analiza este comprobante de domicilio y extrae todos los campos.
 
-def validar_rfc(texto: str) -> dict:
-    patron = r'\b[A-ZÑ&]{3,4}\d{6}[A-Z0-9]{3}\b'
-    match  = re.search(patron, texto.upper())
-    if match:
-        return {"valido": True, "rfc": match.group(), "mensaje": f"RFC encontrado: {match.group()}"}
-    return {"valido": False, "mensaje": "RFC no encontrado o formato inválido"}
+Devuelve SOLO un JSON (sin markdown):
+{
+  "tipo_detectado": "comprobante_domicilio",
+  "confianza_general": 0.0-1.0,
+  "campos": {
+    "domicilio.tipo": {"valor": "CFE, AGUA, PREDIAL o TEL", "confianza": 0.0, "critico": false},
+    "domicilio.titular": {"valor": "", "confianza": 0.0, "critico": true},
+    "domicilio.calle": {"valor": "", "confianza": 0.0, "critico": true},
+    "domicilio.num_ext": {"valor": "", "confianza": 0.0, "critico": true},
+    "domicilio.num_int": {"valor": "", "confianza": 0.0, "critico": false},
+    "domicilio.colonia": {"valor": "", "confianza": 0.0, "critico": true},
+    "domicilio.cp": {"valor": "", "confianza": 0.0, "critico": true},
+    "domicilio.municipio": {"valor": "", "confianza": 0.0, "critico": true},
+    "domicilio.estado": {"valor": "", "confianza": 0.0, "critico": true},
+    "domicilio.num_servicio": {"valor": "", "confianza": 0.0, "critico": false},
+    "domicilio.periodo": {"valor": "", "confianza": 0.0, "critico": false},
+    "domicilio.fecha_emision": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": true}
+  },
+  "vigente": true,
+  "observaciones": ""
+}
+Reglas:
+- Si la fecha de emisión es mayor a 3 meses, vigente = false""",
 
-def validar_curp(texto: str) -> dict:
-    patron = r'\b[A-Z]{4}\d{6}[HM][A-Z]{5}[A-Z0-9]\d\b'
-    match  = re.search(patron, texto.upper())
-    if match:
-        return {"valido": True, "curp": match.group(), "mensaje": f"CURP encontrado: {match.group()}"}
-    return {"valido": False, "mensaje": "CURP no encontrado"}
+    "acta_nacimiento": """Eres un extractor de datos notariales mexicano. Analiza esta Acta de Nacimiento y extrae todos los campos.
+
+Devuelve SOLO un JSON (sin markdown):
+{
+  "tipo_detectado": "acta_nacimiento",
+  "confianza_general": 0.0-1.0,
+  "campos": {
+    "acta_nac.curp": {"valor": "", "confianza": 0.0, "critico": true},
+    "acta_nac.nombre_completo": {"valor": "", "confianza": 0.0, "critico": true},
+    "acta_nac.fecha_nacimiento": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": true},
+    "acta_nac.lugar_nacimiento": {"valor": "", "confianza": 0.0, "critico": false},
+    "acta_nac.sexo": {"valor": "H o M", "confianza": 0.0, "critico": false},
+    "acta_nac.padre": {"valor": "", "confianza": 0.0, "critico": false},
+    "acta_nac.madre": {"valor": "", "confianza": 0.0, "critico": false},
+    "acta_nac.entidad_registro": {"valor": "", "confianza": 0.0, "critico": false},
+    "acta_nac.municipio_registro": {"valor": "", "confianza": 0.0, "critico": false},
+    "acta_nac.numero_acta": {"valor": "", "confianza": 0.0, "critico": true},
+    "acta_nac.libro": {"valor": "", "confianza": 0.0, "critico": false},
+    "acta_nac.foja": {"valor": "", "confianza": 0.0, "critico": false},
+    "acta_nac.fecha_registro": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": false},
+    "acta_nac.cadena_digital": {"valor": "", "confianza": 0.0, "critico": false}
+  },
+  "vigente": true,
+  "observaciones": ""
+}
+Reglas:
+- Nombres en MAYÚSCULAS con acentos
+- Fechas en ISO 8601
+- Documento permanente, siempre vigente""",
+
+    "acta_matrimonio": """Eres un extractor de datos notariales mexicano. Analiza esta Acta de Matrimonio y extrae todos los campos.
+
+Devuelve SOLO un JSON (sin markdown):
+{
+  "tipo_detectado": "acta_matrimonio",
+  "confianza_general": 0.0-1.0,
+  "campos": {
+    "matrimonio.conyuge_1": {"valor": "", "confianza": 0.0, "critico": true},
+    "matrimonio.curp_1": {"valor": "", "confianza": 0.0, "critico": true},
+    "matrimonio.conyuge_2": {"valor": "", "confianza": 0.0, "critico": true},
+    "matrimonio.curp_2": {"valor": "", "confianza": 0.0, "critico": true},
+    "matrimonio.regimen": {"valor": "SOCIEDAD o SEPARACION", "confianza": 0.0, "critico": true},
+    "matrimonio.fecha": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": true},
+    "matrimonio.entidad": {"valor": "", "confianza": 0.0, "critico": false},
+    "matrimonio.oficialia": {"valor": "", "confianza": 0.0, "critico": false},
+    "matrimonio.libro_acta_foja": {"valor": "", "confianza": 0.0, "critico": false},
+    "matrimonio.anotaciones": {"valor": "", "confianza": 0.0, "critico": true}
+  },
+  "vigente": true,
+  "observaciones": ""
+}
+Reglas:
+- Nombres en MAYÚSCULAS con acentos
+- CURP: exactamente 18 caracteres
+- Documento permanente, siempre vigente
+- Régimen patrimonial y anotaciones marginales SIEMPRE críticos""",
+
+    "identificacion_oficial": """Eres un extractor de datos notariales mexicano. Analiza esta identificación oficial y extrae todos los campos disponibles.
+
+Devuelve SOLO un JSON (sin markdown):
+{
+  "tipo_detectado": "identificacion_oficial",
+  "confianza_general": 0.0-1.0,
+  "campos": {
+    "id_oficial.tipo": {"valor": "INE, PASAPORTE, LICENCIA u OTRO", "confianza": 0.0, "critico": true},
+    "id_oficial.nombre_completo": {"valor": "", "confianza": 0.0, "critico": true},
+    "id_oficial.curp": {"valor": "", "confianza": 0.0, "critico": true},
+    "id_oficial.fecha_nacimiento": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": true},
+    "id_oficial.sexo": {"valor": "H o M", "confianza": 0.0, "critico": false},
+    "id_oficial.vigencia": {"valor": "AAAA-MM-DD o AAAA", "confianza": 0.0, "critico": true},
+    "id_oficial.numero_documento": {"valor": "", "confianza": 0.0, "critico": false}
+  },
+  "vigente": true,
+  "observaciones": ""
+}""",
+}
+
+# Prompt genérico para documentos no clasificados
+PROMPT_GENERICO = """Eres un extractor de datos notariales mexicano. Analiza este documento y:
+1. Identifica qué tipo de documento es
+2. Extrae todos los datos relevantes que encuentres
+
+Devuelve SOLO un JSON (sin markdown):
+{
+  "tipo_detectado": "tipo del documento",
+  "confianza_general": 0.0-1.0,
+  "campos": {
+    "texto_completo": {"valor": "texto extraído completo", "confianza": 0.9, "critico": false}
+  },
+  "vigente": true,
+  "observaciones": "cualquier observación relevante"
+}"""
 
 
-# ─── Función principal de análisis ──────────────────────────────────────────
+async def extraer_texto_azure(contenido: bytes, content_type: str, modelo: str = "prebuilt-read") -> str:
+    """Extrae texto usando Azure Document Intelligence"""
+    if not AZURE_ENDPOINT or not AZURE_KEY:
+        return ""
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            url    = f"{AZURE_ENDPOINT}/documentintelligence/documentModels/{modelo}:analyze?api-version=2024-02-29-preview"
+            resp   = await client.post(url, headers={"Ocp-Apim-Subscription-Key": AZURE_KEY, "Content-Type": content_type}, content=contenido)
+            if resp.status_code != 202:
+                return ""
+            op_url = resp.headers.get("Operation-Location", "")
+            if not op_url:
+                return ""
+            import asyncio
+            for _ in range(30):
+                await asyncio.sleep(2)
+                poll = await client.get(op_url, headers={"Ocp-Apim-Subscription-Key": AZURE_KEY})
+                data = poll.json()
+                if data.get("status") == "succeeded":
+                    pages = data.get("analyzeResult", {}).get("pages", [])
+                    lines = []
+                    for page in pages:
+                        for line in page.get("lines", []):
+                            lines.append(line.get("content", ""))
+                    return "\n".join(lines)
+                elif data.get("status") == "failed":
+                    return ""
+    except Exception as e:
+        print(f">>> Azure DI error: {e}")
+        return ""
+    return ""
 
-async def analizar_documento(blob_url: str, nombre_doc: str, descripcion_vigencia: str = "") -> dict:
+
+async def analizar_con_gpt(texto: str, tipo_doc: str, imagen_base64: str = None) -> dict:
+    """Extrae campos estructurados usando GPT-4o"""
+    if not AZURE_OAI_BASE or not AZURE_OAI_KEY:
+        return {"tipo_detectado": tipo_doc, "confianza_general": 0.0, "campos": {"texto_completo": {"valor": texto, "confianza": 0.5, "critico": False}}, "vigente": True, "observaciones": ""}
+
+    prompt_sistema = PROMPTS_EXTRACCION.get(tipo_doc, PROMPT_GENERICO)
+
+    messages = [{"role": "system", "content": prompt_sistema}]
+
+    # Si tenemos imagen, mandamos imagen + texto
+    if imagen_base64:
+        messages.append({
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{imagen_base64}", "detail": "high"}},
+                {"type": "text",  "text": f"Texto extraído por OCR:\n{texto}\n\nExtrae todos los campos del documento."}
+            ]
+        })
+    else:
+        messages.append({"role": "user", "content": f"Texto del documento:\n{texto}\n\nExtrae todos los campos."})
+
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            url  = f"{AZURE_OAI_BASE}/openai/deployments/{AZURE_OAI_DEPLOY}/chat/completions?api-version=2024-02-01"
+            resp = await client.post(url, headers={"api-key": AZURE_OAI_KEY, "Content-Type": "application/json"}, json={"messages": messages, "max_tokens": 2000, "temperature": 0.1})
+            if resp.status_code != 200:
+                print(f">>> GPT error: {resp.status_code} {resp.text[:200]}")
+                return {}
+            content = resp.json()["choices"][0]["message"]["content"].strip()
+            # Limpiar markdown si viene
+            content = content.replace("```json", "").replace("```", "").strip()
+            return json.loads(content)
+    except Exception as e:
+        print(f">>> GPT parsing error: {e}")
+        return {}
+
+
+async def analizar_documento(
+    contenido:            bytes,
+    content_type:         str,
+    tipo:                 str,
+    descripcion_vigencia: str = "",
+    nombre_archivo:       str = "",
+) -> dict:
     """
-    Analiza un documento con Azure Document Intelligence y aplica reglas de negocio.
-    Retorna un dict con el resultado del análisis.
+    Pipeline principal de análisis de documentos.
+    Retorna el dict completo para guardar en datos_ocr.
     """
-    cliente = get_ocr_client()
-    tipo    = detectar_tipo_documento(nombre_doc)
+    # Detectar tipo por nombre si viene como "default"
+    if tipo == "default" and nombre_archivo:
+        nombre_lower = nombre_archivo.lower()
+        if any(x in nombre_lower for x in ["ine", "credencial", "ifes"]):
+            tipo = "ine"
+        elif "curp" in nombre_lower:
+            tipo = "curp"
+        elif any(x in nombre_lower for x in ["fiscal", "sat", "cif", "rfc"]):
+            tipo = "constancia_fiscal"
+        elif any(x in nombre_lower for x in ["domicilio", "cfe", "agua", "luz"]):
+            tipo = "comprobante_domicilio"
+        elif "nacimiento" in nombre_lower:
+            tipo = "acta_nacimiento"
+        elif "matrimonio" in nombre_lower:
+            tipo = "acta_matrimonio"
+
     regla   = REGLAS_VIGENCIA.get(tipo, REGLAS_VIGENCIA["default"])
     modelo  = regla["modelo"]
 
-    resultado = {
-        "tipo_detectado":  tipo,
-        "modelo_usado":    modelo,
-        "campos_extraidos": {},
-        "validaciones":    [],
-        "estado_ia":       "pendiente",
-        "mensaje_ia":      "",
-        "confianza":       0.0,
+    # 1. Extraer texto con Azure Document Intelligence
+    print(f">>> Extrayendo texto con Azure DI: modelo={modelo}")
+    texto = await extraer_texto_azure(contenido, content_type, modelo)
+    print(f">>> Texto extraído: {len(texto)} chars")
+
+    # 2. Preparar imagen en base64 si es imagen
+    imagen_b64 = None
+    if content_type.startswith("image/"):
+        imagen_b64 = base64.b64encode(contenido).decode()
+
+    # 3. Analizar con GPT-4o para extraer campos estructurados
+    print(f">>> Analizando con GPT-4o: tipo={tipo}")
+    resultado = await analizar_con_gpt(texto, tipo, imagen_b64)
+
+    if not resultado:
+        resultado = {
+            "tipo_detectado": tipo,
+            "confianza_general": 0.0,
+            "campos": {"texto_completo": {"valor": texto, "confianza": 0.5, "critico": False}},
+            "vigente": True,
+            "observaciones": "Error en extracción estructurada"
+        }
+
+    # 4. Validaciones adicionales
+    campos      = resultado.get("campos", {})
+    confianza   = resultado.get("confianza_general", 0.0)
+    vigente     = resultado.get("vigente", True)
+    observaciones = resultado.get("observaciones", "")
+
+    # Validar CURP si existe
+    for clave, campo in campos.items():
+        if "curp" in clave.lower():
+            curp_val = campo.get("valor", "")
+            if curp_val and len(curp_val) != 18:
+                campo["confianza"] = min(campo.get("confianza", 0), 0.5)
+                campo["observacion"] = f"CURP inválido: {len(curp_val)} caracteres"
+
+    # Validar RFC si existe
+    for clave, campo in campos.items():
+        if "rfc" in clave.lower():
+            rfc_val = campo.get("valor", "")
+            if rfc_val and len(rfc_val) not in (12, 13):
+                campo["confianza"] = min(campo.get("confianza", 0), 0.5)
+                campo["observacion"] = f"RFC inválido: {len(rfc_val)} caracteres"
+
+    # Determinar estado IA
+    campos_criticos_sin_validar = [
+        k for k, v in campos.items()
+        if v.get("critico") and not v.get("valor")
+    ]
+
+    if not vigente:
+        estado_ia  = "rechazado"
+        mensaje_ia = "Documento vencido"
+    elif len(campos_criticos_sin_validar) > 2:
+        estado_ia  = "revision_requerida"
+        mensaje_ia = f"Faltan campos críticos: {', '.join(campos_criticos_sin_validar[:3])}"
+    elif confianza >= 0.85:
+        estado_ia  = "validado"
+        mensaje_ia = "Documento válido"
+    else:
+        estado_ia  = "revision_requerida"
+        mensaje_ia = f"Confianza baja: {confianza:.0%}"
+
+    return {
+        "tipo_doc":     resultado.get("tipo_detectado", tipo),
+        "confianza":    confianza,
+        "estado_ia":    estado_ia,
+        "mensaje_ia":   mensaje_ia,
+        "vigente":      vigente,
+        "campos":       campos,
+        "texto_ocr":    texto,
+        "observaciones": observaciones,
+        "validaciones": [],
     }
-
-    try:
-        from azure.ai.documentintelligence.models import AnalyzeDocumentRequest
-
-        poller = cliente.begin_analyze_document(
-            modelo,
-            AnalyzeDocumentRequest(url_source=blob_url)
-        )
-        doc_result = poller.result()
-
-        # ── Modelo prebuilt-idDocument (INE/Pasaporte) ──
-        if modelo == "prebuilt-idDocument" and doc_result.documents:
-            doc    = doc_result.documents[0]
-            campos = doc.fields or {}
-            confianza = doc.confidence or 0.0
-            resultado["confianza"] = confianza
-
-            # Verificar legibilidad
-            if confianza < 0.6:
-                resultado["validaciones"].append({
-                    "campo":   "legibilidad",
-                    "valido":  False,
-                    "mensaje": f"Documento ilegible o de baja calidad (confianza: {confianza:.0%}) — sube una foto más clara"
-                })
-                resultado["estado_ia"]  = "rechazado"
-                resultado["mensaje_ia"] = "Documento ilegible — por favor sube una foto más clara"
-                return resultado
-
-            # Extraer campos — compatible con versiones nuevas y viejas del SDK
-            def get_field_value(field):
-                if field is None:
-                    return None
-                # Intentar diferentes atributos según versión del SDK
-                for attr in ['value', 'content', 'value_string', 'value_date']:
-                    try:
-                        val = getattr(field, attr, None)
-                        if val is not None:
-                            return str(val)
-                    except:
-                        pass
-                return None
-
-            for campo_nombre in ["FirstName", "LastName", "DateOfBirth", "DateOfExpiry", "DocumentNumber", "PersonalNumber"]:
-                if campo_nombre in campos:
-                    val = get_field_value(campos[campo_nombre])
-                    if val:
-                        resultado["campos_extraidos"][campo_nombre] = val
-
-            # Validar vigencia INE
-            if "DateOfExpiry" in campos and campos["DateOfExpiry"] is not None:
-                expiry_raw = get_field_value(campos["DateOfExpiry"])
-                expiry = None
-                if expiry_raw:
-                    try:
-                        from datetime import datetime
-                        for fmt in ["%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y", "%Y"]:
-                            try:
-                                expiry = datetime.strptime(str(expiry_raw), fmt)
-                                break
-                            except:
-                                continue
-                    except:
-                        pass
-
-                if expiry and expiry < datetime.now():
-                    resultado["validaciones"].append({
-                        "campo":   "vigencia",
-                        "valido":  False,
-                        "mensaje": f"INE vencida desde {expiry.strftime('%d/%m/%Y')} — solicita tu renovación en el INE"
-                    })
-                    resultado["estado_ia"]  = "rechazado"
-                    resultado["mensaje_ia"] = f"INE vencida — venció el {expiry.strftime('%d/%m/%Y')}"
-                elif expiry:
-                    resultado["validaciones"].append({
-                        "campo":   "vigencia",
-                        "valido":  True,
-                        "mensaje": f"INE vigente hasta {expiry.strftime('%d/%m/%Y')}"
-                    })
-
-            # CURP desde PersonalNumber
-            if "PersonalNumber" in resultado["campos_extraidos"]:
-                curp_val = validar_curp(resultado["campos_extraidos"]["PersonalNumber"])
-                resultado["validaciones"].append({"campo": "curp", **curp_val})
-
-        # ── Modelo prebuilt-read (texto general) ──
-        else:
-            texto_completo = ""
-            if doc_result.pages:
-                for page in doc_result.pages:
-                    if page.lines:
-                        texto_completo += " ".join([l.content for l in page.lines]) + " "
-
-            resultado["campos_extraidos"]["texto_completo"] = texto_completo[:500]
-
-            # Validar RFC si es CSF
-            if tipo in ("csf", "constancia_fiscal"):
-                rfc_val = validar_rfc(texto_completo)
-                resultado["validaciones"].append({"campo": "rfc", **rfc_val})
-
-            # Validar vigencia si tiene regla de meses
-            meses = regla.get("meses")
-
-            # Documentos permanentes — nunca validan vigencia sin importar descripcion_vigencia
-            DOCS_PERMANENTES = {"acta_nacimiento", "acta_matrimonio", "escritura", "poder_notarial"}
-
-            meses = regla.get("meses")
-
-            # Solo aplicar descripcion_vigencia si el doc NO es permanente
-            if not meses and descripcion_vigencia and tipo not in DOCS_PERMANENTES:
-                desc = descripcion_vigencia.lower()
-                if "3 meses" in desc:
-                    meses = 3
-                elif "6 meses" in desc:
-                    meses = 6
-                elif "1 mes" in desc or "30 días" in desc:
-                    meses = 1
-                elif "2 meses" in desc:
-                    meses = 2
-
-            if meses:
-                fecha = extraer_fecha_de_texto(texto_completo)
-                if fecha:
-                    vig = validar_vigencia(fecha, meses)
-                    resultado["validaciones"].append({"campo": "vigencia", **vig})
-                    if not vig["valido"]:
-                        resultado["estado_ia"]  = "rechazado"
-                        resultado["mensaje_ia"] = vig["mensaje"]
-                    else:
-                        resultado["estado_ia"]  = "validado"
-                        resultado["mensaje_ia"] = vig["mensaje"]
-                else:
-                    resultado["validaciones"].append({
-                        "campo":   "vigencia",
-                        "valido":  None,
-                        "mensaje": "No se pudo detectar la fecha — verifica manualmente"
-                    })
-                    resultado["estado_ia"]  = "revisar"
-                    resultado["mensaje_ia"] = "Fecha no detectada automáticamente — revisión manual requerida"
-
-        # Estado final si no se asignó
-        if resultado["estado_ia"] == "pendiente":
-            if all(v.get("valido") is not False for v in resultado["validaciones"]):
-                resultado["estado_ia"]  = "validado"
-                resultado["mensaje_ia"] = "Documento válido"
-            else:
-                resultado["estado_ia"]  = "revisar"
-                resultado["mensaje_ia"] = "Revisar manualmente"
-
-    except Exception as e:
-        print(f">>> OCR error: {e}")
-        resultado["estado_ia"]  = "error"
-        resultado["mensaje_ia"] = f"Error al analizar: {str(e)[:100]}"
-
-    return resultado
