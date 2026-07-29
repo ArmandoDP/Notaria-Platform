@@ -202,13 +202,15 @@ Devuelve SOLO un JSON (sin markdown):
   "tipo_detectado": "identificacion_oficial",
   "confianza_general": 0.0-1.0,
   "campos": {
-    "id_oficial.tipo": {"valor": "INE, PASAPORTE, LICENCIA u OTRO", "confianza": 0.0, "critico": true},
+    "id_oficial.tipo": {"valor": "INE, PASAPORTE, LICENCIA, RESIDENTE_PERMANENTE, FM2, FM3 u OTRO", "confianza": 0.0, "critico": true},
     "id_oficial.nombre_completo": {"valor": "", "confianza": 0.0, "critico": true},
     "id_oficial.curp": {"valor": "", "confianza": 0.0, "critico": true},
     "id_oficial.fecha_nacimiento": {"valor": "AAAA-MM-DD", "confianza": 0.0, "critico": true},
     "id_oficial.sexo": {"valor": "H o M", "confianza": 0.0, "critico": false},
     "id_oficial.vigencia": {"valor": "AAAA-MM-DD o AAAA", "confianza": 0.0, "critico": true},
-    "id_oficial.numero_documento": {"valor": "", "confianza": 0.0, "critico": false}
+    "id_oficial.nacionalidad": {"valor": "", "confianza": 0.0, "critico": false},
+    "id_oficial.numero_documento": {"valor": "", "confianza": 0.0, "critico": false},
+    "id_oficial.condicion_estancia": {"valor": "", "confianza": 0.0, "critico": false},
   },
   "vigente": true,
   "observaciones": ""
