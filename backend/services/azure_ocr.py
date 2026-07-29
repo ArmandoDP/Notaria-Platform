@@ -59,7 +59,10 @@ Reglas:
 - CURP: exactamente 18 caracteres alfanuméricos
 - Fecha en formato ISO 8601 (AAAA-MM-DD)
 - Si no encuentras un campo, deja valor vacío y confianza 0.0
-- Si la INE está vencida (vigencia < año actual), vigente = false""",
+- Si la INE está vencida (vigencia < año actual), vigente = false
+- Si la vigencia dice "PERMANENTE" o "INDEFINIDA", vigente = true siempre
+- Las tarjetas de residente permanente NO vencen — si ves "RESIDENTE PERMANENTE" vigente = true
+- Solo marca vigente = false si hay una fecha explícita de vencimiento anterior a hoy""",
 
     "curp": """Eres un extractor de datos notariales mexicano. Analiza esta Constancia de CURP y extrae todos los campos.
 
