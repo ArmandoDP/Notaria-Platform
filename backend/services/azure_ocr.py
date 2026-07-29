@@ -345,6 +345,21 @@ async def analizar_documento(
         texto = await extraer_texto_azure(contenido, content_type, "prebuilt-read")
         print(f">>> Texto con fallback: {len(texto)} chars")
 
+    # Si sigue sin texto y es PDF — convertir a imagen
+    if len(texto) < 10 and content_type == "application/pdf":
+        print(f">>> PDF escaneado — convirtiendo a imagen")
+        try:
+            import fitz  # PyMuPDF
+            doc_pdf = fitz.open(stream=contenido, filetype="pdf")
+            page    = doc_pdf[0]
+            mat     = fitz.Matrix(2, 2)  # 2x zoom para mejor calidad
+            pix     = page.get_pixmap(matrix=mat)
+            imagen_b64 = base64.b64encode(pix.tobytes("jpeg")).decode()
+            print(f">>> PDF convertido a imagen: {len(imagen_b64)} chars")
+        except Exception as e:
+            print(f">>> Error convirtiendo PDF: {e}")
+            imagen_b64 = None
+
     # 2. Preparar imagen en base64 si es imagen
     imagen_b64 = None
     if content_type.startswith("image/"):
