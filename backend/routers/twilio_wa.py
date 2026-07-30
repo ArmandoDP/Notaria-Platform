@@ -209,14 +209,15 @@ async def enviar_mensaje_manual(request: Request):
             print(f">>> from_ que se manda a Twilio: 'whatsapp:{numero_from_twilio}'")
             print(f">>> to que se manda a Twilio: 'whatsapp:{tel_destino}'")
             msg = client.messages.create(
-                messaging_service_sid = "MG7ca45cdeaa2203e475f92e4a97f9c63d",
-                to                    = f"whatsapp:{tel_destino}",
-                body                  = mensaje
+                from_ = f"whatsapp:{numero_from_twilio}",
+                to    = f"whatsapp:{tel_destino}",
+                body  = mensaje
             )
             print(f">>> OK — SID: {msg.sid}")
         except Exception as e:
             print(f">>> Error code: {getattr(e, 'code', 'N/A')}")
             print(f">>> Error msg: {str(e)}")
+            raise HTTPException(500, f"Error enviando WhatsApp: {str(e)}")
 
     if conv_id:
         db.table("mensajes_wa").insert({
