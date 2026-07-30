@@ -87,6 +87,7 @@ async def webhook_whatsapp(request: Request):
     if es_recepcion:
         estado          = get_estado(from_number)
         texto_respuesta = await procesar_mensaje(from_number, body, estado)
+        print(f">>> es_recepcion: {es_recepcion} | texto len: {len(texto_respuesta) if texto_respuesta else 0} | conv_id: {conv_id}")
     else:
         # Otros números — notificar al área sin respuesta automática
         if area_id and conv_id:
@@ -123,6 +124,19 @@ async def webhook_whatsapp(request: Request):
             .replace('"', "&quot;")
         )
         twiml_response = f"<Message>{texto_escapado}</Message>"
+
+    # Guardar mensaje saliente del bot
+    print(f">>> Guardando mensaje bot — conv_id: {conv_id}, texto: {texto_respuesta[:50]}")
+    if texto_respuesta and conv_id:
+        db.table("mensajes_wa").insert({
+            "conversacion_id": conv_id,
+            "direccion":       "saliente",
+            "contenido":       texto_respuesta,
+        }).execute()
+        db.table("conversaciones_wa").update({
+            "ultimo_mensaje":    texto_respuesta[:100],
+            "ultimo_mensaje_at": "now()",
+        }).eq("id", conv_id).execute()
 
     return Response(
         content=f"<?xml version='1.0' encoding='UTF-8'?><Response>{twiml_response}</Response>",
