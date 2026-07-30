@@ -84,34 +84,36 @@ async def webhook_whatsapp(request: Request):
     es_recepcion    = to_number == NUMERO_RECEPCION
     texto_respuesta = ""
 
+    # Notificar al área — aplica a TODOS los números incluyendo Recepción
+    if area_id and conv_id:
+        try:
+            usuarios_area = db.table("usuarios_sistema").select("id").eq(
+                "area_id", area_id
+            ).eq("activo", True).execute().data or []
+
+            area_nombre_r = db.table("areas").select("nombre").eq(
+                "id", area_id
+            ).single().execute()
+            area_nombre = area_nombre_r.data["nombre"] if area_nombre_r.data else "Área"
+
+            notifs = [{
+                "usuario_id":  u["id"],
+                "tipo":        "wa_recibido",
+                "titulo":      f"💬 Nuevo mensaje WA — {area_nombre}",
+                "descripcion": f"{profile or from_number}: {body[:80]}",
+                "ticket_id":   None,
+            } for u in usuarios_area]
+            if notifs:
+                db.table("notificaciones").insert(notifs).execute()
+        except Exception as e:
+            print(f">>> Error notificando área: {e}")
+
+    # Solo Recepción tiene bot
+    texto_respuesta = ""
     if es_recepcion:
         estado          = get_estado(from_number)
         texto_respuesta = await procesar_mensaje(from_number, body, estado)
         print(f">>> es_recepcion: {es_recepcion} | texto len: {len(texto_respuesta) if texto_respuesta else 0} | conv_id: {conv_id}")
-    else:
-        # Otros números — notificar al área sin respuesta automática
-        if area_id and conv_id:
-            try:
-                usuarios_area = db.table("usuarios_sistema").select("id").eq(
-                    "area_id", area_id
-                ).eq("activo", True).execute().data or []
-
-                area_nombre_r = db.table("areas").select("nombre").eq(
-                    "id", area_id
-                ).single().execute()
-                area_nombre = area_nombre_r.data["nombre"] if area_nombre_r.data else "Área"
-
-                notifs = [{
-                    "usuario_id":  u["id"],
-                    "tipo":        "wa_recibido",
-                    "titulo":      f"💬 Nuevo mensaje WA — {area_nombre}",
-                    "descripcion": f"{profile or from_number}: {body[:80]}",
-                    "ticket_id":   None,
-                } for u in usuarios_area]
-                if notifs:
-                    db.table("notificaciones").insert(notifs).execute()
-            except Exception as e:
-                print(f">>> Error notificando área: {e}")
 
     # Responder con TwiML
     twiml_response = ""
@@ -215,9 +217,32 @@ async def enviar_mensaje_manual(request: Request):
             )
             print(f">>> OK — SID: {msg.sid}")
         except Exception as e:
-            print(f">>> Error code: {getattr(e, 'code', 'N/A')}")
-            print(f">>> Error msg: {str(e)}")
-            raise HTTPException(500, f"Error enviando WhatsApp: {str(e)}")
+            code = getattr(e, 'code', 0)
+            if code == 63016:
+                print(f">>> Ventana expirada — usando plantilla reactivar")
+                content_sid = get_templates().get("reactivar", "")
+                if content_sid:
+                    try:
+                        # Obtener nombre del cliente desde la conversación
+                        db       = get_db()
+                        conv     = db.table("conversaciones_wa").select("nombre, ticket_id, tickets(numero)").eq("id", conv_id).single().execute()
+                        nombre   = conv.data.get("nombre", "Cliente") if conv.data else "Cliente"
+                        numero_t = conv.data.get("tickets", {}).get("numero", "") if conv.data and conv.data.get("tickets") else ""
+
+                        msg = client.messages.create(
+                            from_             = f"whatsapp:{numero_from_twilio}",
+                            to                = f"whatsapp:{tel_destino}",
+                            content_sid       = content_sid,
+                            content_variables = f'{{"1": "{nombre}", "2": "{numero_t}"}}'
+                        )
+                        print(f">>> Plantilla reactivar enviada — SID: {msg.sid}")
+                    except Exception as e2:
+                        print(f">>> Error plantilla reactivar: {e2}")
+                        raise HTTPException(500, f"No se pudo enviar: ventana de 24hrs expirada")
+                else:
+                    raise HTTPException(500, "Ventana de 24hrs expirada y no hay plantilla configurada")
+            else:
+                raise HTTPException(500, f"Error enviando WhatsApp: {str(e)}")
 
     if conv_id:
         db.table("mensajes_wa").insert({
@@ -272,7 +297,22 @@ async def nueva_conversacion(request: Request):
         client = _get_client()
         print(f">>> client: {client}")
 
-        content_sid = get_templates().get("bienvenida", "")
+        # Para números que NO son Recepción — usar contacto_area
+        # Para Recepción — usar bienvenida (tiene el bot)
+        NUMERO_RECEPCION = "+524613140516"
+        if numero_from.replace("+521", "+52") == NUMERO_RECEPCION or numero_from == NUMERO_RECEPCION:
+            template_key = "bienvenida"
+            variables    = f'{{"1": "{nombre or "Cliente"}"}}'
+        else:
+            template_key = "contacto_area"
+            area_nombre_display = recepcion.data.get("nombre", "Atención al Cliente") if recepcion.data else "Atención al Cliente"
+            # Obtener área real del número
+            area_real = db.table("areas").select("nombre").eq("numero_twilio", numero_from.replace("+521", "+52")).single().execute()
+            if area_real.data:
+                area_nombre_display = area_real.data["nombre"]
+            variables = f'{{"1": "{area_nombre_display}"}}'
+
+        content_sid = get_templates().get(template_key, "")
         print(f">>> content_sid: '{content_sid}'")
         if not content_sid:
             raise HTTPException(500, "Plantilla de bienvenida no configurada")

@@ -5,10 +5,13 @@ from typing import Optional
 # Estos se actualizan cuando Meta apruebe las plantillas en Twilio
 def get_templates() -> dict:
     return {
-        "bienvenida":              os.getenv("TWILIO_TEMPLATE_BIENVENIDA",     ""),
-        "confirmacion_solicitud":  os.getenv("TWILIO_TEMPLATE_CONFIRMACION",   ""),
-        "recordatorio_documentos": os.getenv("TWILIO_TEMPLATE_RECORDATORIO",   ""),
-        "link_carga":              os.getenv("TWILIO_TEMPLATE_LINK_CARGA",     ""),
+        "bienvenida":              os.getenv("TWILIO_TEMPLATE_BIENVENIDA",        ""),
+        "confirmacion_solicitud":  os.getenv("TWILIO_TEMPLATE_CONFIRMACION",      ""),
+        "recordatorio_documentos": os.getenv("TWILIO_TEMPLATE_RECORDATORIO",      ""),
+        "link_carga":              os.getenv("TWILIO_TEMPLATE_LINK_CARGA",        ""),
+        "reactivar":               os.getenv("TWILIO_TEMPLATE_REACTIVAR",         ""),
+        "contacto_area":           os.getenv("TWILIO_TEMPLATE_CONTACTO_AREA",     ""),
+        "atencion_cliente":        os.getenv("TWILIO_TEMPLATE_ATENCION_CLIENTE",  ""),
     }
 
 def _get_client():
