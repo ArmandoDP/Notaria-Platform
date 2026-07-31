@@ -263,57 +263,56 @@ async def nueva_conversacion(request: Request):
     try:
         data     = await request.json()
         print(f">>> Data recibida: {data}")
-        
-        telefono = data.get("telefono", "").strip()
-        nombre   = data.get("nombre", "").strip()
-        print(f">>> telefono: {telefono}, nombre: {nombre}")
 
+        telefono       = data.get("telefono", "").strip()
+        nombre         = data.get("nombre", "").strip()
+        area_id_request = data.get("area_id")
+
+        if not telefono:
+            raise HTTPException(400, "telefono es requerido")
+
+        # Normalizar número destino
         tel = telefono.replace(" ", "").replace("-", "")
         if not tel.startswith("+"):
             tel = f"+521{tel}"
-        print(f">>> tel normalizado: {tel}")
+        elif tel.startswith("+52") and not tel.startswith("+521") and len(tel) == 13:
+            tel = "+521" + tel[3:]
 
         db = get_db()
-        print(">>> db obtenido")
 
-        recepcion = db.table("areas").select("id, numero_twilio").eq(
-            "nombre", "Recepción"
-        ).single().execute()
-        print(f">>> recepcion: {recepcion.data}")
+        # Obtener número del área correcta
+        if area_id_request:
+            area_result = db.table("areas").select("id, nombre, numero_twilio").eq(
+                "id", area_id_request
+            ).single().execute()
+            if area_result.data and area_result.data.get("numero_twilio"):
+                area_id     = area_result.data["id"]
+                numero_from = area_result.data["numero_twilio"]
+                print(f">>> Usando área: {area_result.data['nombre']} — {numero_from}")
+            else:
+                recepcion   = db.table("areas").select("id, numero_twilio").eq("nombre", "Recepción").single().execute()
+                area_id     = recepcion.data["id"]
+                numero_from = recepcion.data["numero_twilio"]
+        else:
+            recepcion   = db.table("areas").select("id, numero_twilio").eq("nombre", "Recepción").single().execute()
+            area_id     = recepcion.data["id"]
+            numero_from = recepcion.data["numero_twilio"]
 
-        if not recepcion.data:
-            raise HTTPException(500, "No se encontró el área de Recepción")
+        if not area_id or not numero_from:
+            raise HTTPException(500, "No se encontró el área")
 
-        area_id     = recepcion.data["id"]
-        numero_from = recepcion.data["numero_twilio"]
-        print(f">>> area_id: {area_id}, numero_from: {numero_from}")
-
+        # Normalizar from_
         numero_from_twilio = numero_from.strip().replace(" ", "")
         if numero_from_twilio.startswith("+52") and not numero_from_twilio.startswith("+521") and len(numero_from_twilio) == 13:
             numero_from_twilio = "+521" + numero_from_twilio[3:]
-        print(f">>> numero_from_twilio: {numero_from_twilio}")
 
+        print(f">>> area_id: {area_id}, numero_from: {numero_from}, numero_from_twilio: {numero_from_twilio}")
+
+        # Enviar plantilla atencion_cliente
         from services.twilio_service import _get_client, get_templates
         client = _get_client()
-        print(f">>> client: {client}")
 
-        # Para números que NO son Recepción — usar contacto_area
-        # Para Recepción — usar bienvenida (tiene el bot)
-        NUMERO_RECEPCION = "+524613140516"
-        if numero_from.replace("+521", "+52") == NUMERO_RECEPCION or numero_from == NUMERO_RECEPCION:
-            template_key = "bienvenida"
-            variables    = f'{{"1": "{nombre or "Cliente"}"}}'
-        else:
-            template_key = "contacto_area"
-            area_nombre_display = recepcion.data.get("nombre", "Atención al Cliente") if recepcion.data else "Atención al Cliente"
-            # Obtener área real del número
-            area_real = db.table("areas").select("nombre").eq("numero_twilio", numero_from.replace("+521", "+52")).single().execute()
-            if area_real.data:
-                area_nombre_display = area_real.data["nombre"]
-            variables = f'{{"1": "{area_nombre_display}"}}'
-
-        template_key = "atencion_cliente"
-        content_sid  = get_templates().get(template_key, "")
+        content_sid = get_templates().get("atencion_cliente", "")
         if not content_sid:
             raise HTTPException(500, "Plantilla atencion_cliente no configurada")
 
@@ -328,7 +327,7 @@ async def nueva_conversacion(request: Request):
             print(f">>> Error iniciando conversación: {e}")
             raise HTTPException(500, f"Error enviando mensaje: {str(e)}")
 
-        # Crear conversación en BD
+        # Buscar conversación existente
         tel_normalizado = tel.replace("+521", "+52")
         conv_result = db.table("conversaciones_wa").select("id").eq(
             "telefono", tel_normalizado
@@ -338,17 +337,16 @@ async def nueva_conversacion(request: Request):
             conv_id = conv_result.data[0]["id"]
         else:
             nueva = db.table("conversaciones_wa").insert({
-                "telefono":          tel.replace("+521", "+52"),
-                "nombre":            nombre or tel,
+                "telefono":          tel_normalizado,
+                "nombre":            nombre or tel_normalizado,
                 "area_id":           area_id,
-                "ultimo_mensaje":    "Bienvenida enviada",
+                "ultimo_mensaje":    "Hola 👋 Te escribimos de Atención al Cliente de la Notaría Pública No. 3 de Celaya.",
                 "ultimo_mensaje_at": "now()",
                 "no_leidos":         0,
                 "activa":            True,
             }).execute()
             conv_id = nueva.data[0]["id"] if nueva.data else None
 
-        # Guardar mensaje saliente
         # Guardar mensaje saliente
         if conv_id:
             db.table("mensajes_wa").insert({
@@ -368,6 +366,7 @@ async def nueva_conversacion(request: Request):
         ).eq("id", conv_id).single().execute()
 
         return conv.data
+
     except HTTPException:
         raise
     except Exception as e:
