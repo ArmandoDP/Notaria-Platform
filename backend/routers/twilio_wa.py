@@ -313,7 +313,9 @@ async def nueva_conversacion(request: Request):
         print(f">>> area_id: {area_id}, numero_from_twilio: {numero_from_twilio}")
 
         # Elegir template según área
-        RECEPCION_AREA_ID = "a1000000-0000-0000-0000-000000000001"
+        recepcion_area    = db.table("areas").select("id").eq("nombre", "Recepción").single().execute()
+        RECEPCION_AREA_ID = recepcion_area.data["id"] if recepcion_area.data else None
+        
         from services.twilio_service import _get_client, get_templates
         client = _get_client()
 
