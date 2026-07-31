@@ -347,6 +347,7 @@ async def nueva_conversacion(request: Request):
             }
             if content_variables:
                 msg_params["content_variables"] = content_variables
+                print(f">>> Enviando con params: {msg_params}")
             msg = client.messages.create(**msg_params)
             print(f">>> Nueva conversación iniciada con {template_key}: {msg.sid}")
         except Exception as e:
