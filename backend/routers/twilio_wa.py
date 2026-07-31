@@ -349,21 +349,16 @@ async def nueva_conversacion(request: Request):
             conv_id = nueva.data[0]["id"] if nueva.data else None
 
         # Guardar mensaje saliente
+        # Guardar mensaje saliente
         if conv_id:
             db.table("mensajes_wa").insert({
                 "conversacion_id": conv_id,
                 "direccion":       "saliente",
                 "contenido":       (
-                    f"Bienvenido a la *Notaría Pública No. 3* de Celaya, Guanajuato 🏛️\n"
-                    f"Soy *N3 AI*, el asistente de Inteligencia Artificial de la notaría.\n\n"
-                    f"¿En qué podemos ayudarte? Escribe el número:\n\n"
-                    f"1️⃣ Cancelación de hipoteca\n"
-                    f"2️⃣ Compraventa de un inmueble\n"
-                    f"3️⃣ Testamento\n"
-                    f"4️⃣ Poder notarial\n"
-                    f"5️⃣ Copias certificadas o Testimonio\n"
-                    f"6️⃣ Otros: Donaciones, Actos de Sociedades, etc.\n\n"
-                    f"0️⃣ Hablar con un asesor"
+                    f"Hola 👋 Te escribimos de Atención al Cliente de la "
+                    f"*Notaría Pública No. 3* de Celaya.\n\n"
+                    f"Responde *1* para iniciar una solicitud de trámite, "
+                    f"o escríbenos tu duda y en breve te atiende un asesor."
                 ),
             }).execute()
 
