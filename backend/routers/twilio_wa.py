@@ -312,17 +312,16 @@ async def nueva_conversacion(request: Request):
                 area_nombre_display = area_real.data["nombre"]
             variables = f'{{"1": "{area_nombre_display}"}}'
 
-        content_sid = get_templates().get(template_key, "")
-        print(f">>> content_sid: '{content_sid}'")
+        template_key = "atencion_cliente"
+        content_sid  = get_templates().get(template_key, "")
         if not content_sid:
-            raise HTTPException(500, "Plantilla de bienvenida no configurada")
+            raise HTTPException(500, "Plantilla atencion_cliente no configurada")
 
         try:
             msg = client.messages.create(
-                from_                = f"whatsapp:{numero_from_twilio}",
-                to                   = f"whatsapp:{tel}",
-                content_sid          = content_sid,
-                content_variables    = f'{{"1": "{nombre or "Cliente"}"}}'
+                from_       = f"whatsapp:{numero_from_twilio}",
+                to          = f"whatsapp:{tel}",
+                content_sid = content_sid,
             )
             print(f">>> Nueva conversación iniciada: {msg.sid}")
         except Exception as e:
