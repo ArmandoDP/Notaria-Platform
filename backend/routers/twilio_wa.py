@@ -1,3 +1,5 @@
+from xmlrpc import client
+
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
@@ -261,11 +263,9 @@ async def enviar_mensaje_manual(request: Request):
 async def nueva_conversacion(request: Request):
     print(">>> Entrando a nueva-conversacion")
     try:
-        data     = await request.json()
-        print(f">>> Data recibida: {data}")
-
-        telefono       = data.get("telefono", "").strip()
-        nombre         = data.get("nombre", "").strip()
+        data            = await request.json()
+        telefono        = data.get("telefono", "").strip()
+        nombre          = data.get("nombre", "").strip()
         area_id_request = data.get("area_id")
 
         if not telefono:
@@ -280,23 +280,27 @@ async def nueva_conversacion(request: Request):
 
         db = get_db()
 
-        # Obtener número del área correcta
+        # Obtener área y número
+        area_nombre_display = "Atención al Cliente"
         if area_id_request:
             area_result = db.table("areas").select("id, nombre, numero_twilio").eq(
                 "id", area_id_request
             ).single().execute()
             if area_result.data and area_result.data.get("numero_twilio"):
-                area_id     = area_result.data["id"]
-                numero_from = area_result.data["numero_twilio"]
-                print(f">>> Usando área: {area_result.data['nombre']} — {numero_from}")
+                area_id             = area_result.data["id"]
+                numero_from         = area_result.data["numero_twilio"]
+                area_nombre_display = area_result.data["nombre"]
+                print(f">>> Usando área: {area_nombre_display} — {numero_from}")
             else:
-                recepcion   = db.table("areas").select("id, numero_twilio").eq("nombre", "Recepción").single().execute()
-                area_id     = recepcion.data["id"]
-                numero_from = recepcion.data["numero_twilio"]
+                recepcion   = db.table("areas").select("id, nombre, numero_twilio").eq("nombre", "Recepción").single().execute()
+                area_id             = recepcion.data["id"]
+                numero_from         = recepcion.data["numero_twilio"]
+                area_nombre_display = recepcion.data["nombre"]
         else:
-            recepcion   = db.table("areas").select("id, numero_twilio").eq("nombre", "Recepción").single().execute()
-            area_id     = recepcion.data["id"]
-            numero_from = recepcion.data["numero_twilio"]
+            recepcion   = db.table("areas").select("id, nombre, numero_twilio").eq("nombre", "Recepción").single().execute()
+            area_id             = recepcion.data["id"]
+            numero_from         = recepcion.data["numero_twilio"]
+            area_nombre_display = recepcion.data["nombre"]
 
         if not area_id or not numero_from:
             raise HTTPException(500, "No se encontró el área")
@@ -306,23 +310,45 @@ async def nueva_conversacion(request: Request):
         if numero_from_twilio.startswith("+52") and not numero_from_twilio.startswith("+521") and len(numero_from_twilio) == 13:
             numero_from_twilio = "+521" + numero_from_twilio[3:]
 
-        print(f">>> area_id: {area_id}, numero_from: {numero_from}, numero_from_twilio: {numero_from_twilio}")
+        print(f">>> area_id: {area_id}, numero_from_twilio: {numero_from_twilio}")
 
-        # Enviar plantilla atencion_cliente
+        # Elegir template según área
+        RECEPCION_AREA_ID = "a1000000-0000-0000-0000-000000000001"
         from services.twilio_service import _get_client, get_templates
         client = _get_client()
 
-        content_sid = get_templates().get("atencion_cliente", "")
+        if area_id == RECEPCION_AREA_ID:
+            template_key      = "atencion_cliente"
+            content_variables = None
+            mensaje_guardado  = (
+                "Hola 👋 Te escribimos de Atención al Cliente de la "
+                "*Notaría Pública No. 3* de Celaya.\n\n"
+                "Responde *1* para iniciar una solicitud de trámite, "
+                "o escríbenos tu duda y en breve te atiende un asesor."
+            )
+        else:
+            template_key      = "contacto_area"
+            content_variables = f'{{"1": "{area_nombre_display}"}}'
+            mensaje_guardado  = (
+                f"Hola 👋 Te escribimos del área de *{area_nombre_display}* "
+                f"de la *Notaría Pública No. 3* de Celaya con relación a tu trámite.\n\n"
+                f"¿Podemos continuar por este medio?"
+            )
+
+        content_sid = get_templates().get(template_key, "")
         if not content_sid:
-            raise HTTPException(500, "Plantilla atencion_cliente no configurada")
+            raise HTTPException(500, f"Plantilla {template_key} no configurada")
 
         try:
-            msg = client.messages.create(
-                from_       = f"whatsapp:{numero_from_twilio}",
-                to          = f"whatsapp:{tel}",
-                content_sid = content_sid,
-            )
-            print(f">>> Nueva conversación iniciada: {msg.sid}")
+            msg_params = {
+                "from_":       f"whatsapp:{numero_from_twilio}",
+                "to":          f"whatsapp:{tel}",
+                "content_sid": content_sid,
+            }
+            if content_variables:
+                msg_params["content_variables"] = content_variables
+            msg = client.messages.create(**msg_params)
+            print(f">>> Nueva conversación iniciada con {template_key}: {msg.sid}")
         except Exception as e:
             print(f">>> Error iniciando conversación: {e}")
             raise HTTPException(500, f"Error enviando mensaje: {str(e)}")
@@ -340,7 +366,7 @@ async def nueva_conversacion(request: Request):
                 "telefono":          tel_normalizado,
                 "nombre":            nombre or tel_normalizado,
                 "area_id":           area_id,
-                "ultimo_mensaje":    "Hola 👋 Te escribimos de Atención al Cliente de la Notaría Pública No. 3 de Celaya.",
+                "ultimo_mensaje":    mensaje_guardado[:100],
                 "ultimo_mensaje_at": "now()",
                 "no_leidos":         0,
                 "activa":            True,
@@ -352,12 +378,7 @@ async def nueva_conversacion(request: Request):
             db.table("mensajes_wa").insert({
                 "conversacion_id": conv_id,
                 "direccion":       "saliente",
-                "contenido":       (
-                    f"Hola 👋 Te escribimos de Atención al Cliente de la "
-                    f"*Notaría Pública No. 3* de Celaya.\n\n"
-                    f"Responde *1* para iniciar una solicitud de trámite, "
-                    f"o escríbenos tu duda y en breve te atiende un asesor."
-                ),
+                "contenido":       mensaje_guardado,
             }).execute()
 
         # Regresar conversación con área
