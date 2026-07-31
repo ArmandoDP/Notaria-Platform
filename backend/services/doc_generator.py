@@ -77,6 +77,28 @@ TIPO_DOC_DISPLAY = {
     "default":               "DOCUMENTO",
 }
 
+def _get_etiqueta(clave: str) -> str:
+    if clave in ETIQUETAS:
+        return ETIQUETAS[clave]
+    partes = clave.split(".")
+    return partes[-1].replace("_", " ").title() if len(partes) > 1 else clave.replace("_", " ").title()
+
+
+def _format_valor(valor: str, clave: str) -> str:
+    if not valor:
+        return "—"
+    if "fecha" in clave and len(valor) == 10 and "-" in valor:
+        try:
+            meses = ["enero","febrero","marzo","abril","mayo","junio",
+                     "julio","agosto","septiembre","octubre","noviembre","diciembre"]
+            d = datetime.strptime(valor, "%Y-%m-%d")
+            return f"{d.day} de {meses[d.month-1]} de {d.year}"
+        except:
+            pass
+    if "sexo" in clave:
+        return "HOMBRE" if valor.upper() == "H" else "MUJER" if valor.upper() == "M" else valor
+    return valor
+
 
 async def generar_solicitud_parte(
     ticket_id: str,
