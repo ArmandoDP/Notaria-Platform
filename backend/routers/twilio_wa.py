@@ -340,7 +340,9 @@ async def nueva_conversacion(request: Request):
                 f"¿Podemos continuar por este medio?"
             )
 
+        print(f">>> template_key: {template_key}")
         content_sid = get_templates().get(template_key, "")
+        print(f">>> content_sid: '{content_sid}'")
         if not content_sid:
             raise HTTPException(500, f"Plantilla {template_key} no configurada")
 
