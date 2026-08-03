@@ -44,7 +44,9 @@ async def webhook_whatsapp(request: Request):
 
     # Detectar área del número To
     area_id  = None
+    print(f">>> To normalizado: {to_number}")
     area_row = db.table("areas").select("id, nombre").eq("numero_twilio", to_number).limit(1).execute()
+    print(f">>> Área encontrada: {area_row.data}")
     if area_row.data:
         area_id = area_row.data[0]["id"]
 
