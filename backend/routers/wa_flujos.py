@@ -3,7 +3,7 @@ wa_flujos.py — Flujos del bot de WhatsApp
 Recorrido A, B (con subflujo de cancelación) y C
 """
 from services.supabase_client import get_db
-from .wa_state     import set_estado, fin_estado
+from .wa_state import set_estado, fin_estado, inactivar_estado
 from .wa_constants import (
     MENU_TEXTO, TEXTO_ASESOR, TEXTO_NO_ENTENDI,
     MENU_OPCIONES, CHECKLISTS
@@ -35,12 +35,16 @@ async def procesar_mensaje(telefono: str, msg: str, estado: dict) -> str:
     paso = estado.get("paso", "inicio")
     msg_strip = msg.strip()
 
+    # Si está inactivo — la notaría atiende manualmente, sin respuesta del bot
+    if paso == "inactivo":
+        return ""
+
     if msg_strip.lower() in ("nuevo", "new"):
         set_estado(telefono, {"paso": "menu"})
         return MENU_TEXTO
 
     if msg_strip.lower() in ("asesor", "ayuda", "help"):
-        fin_estado(telefono)
+        inactivar_estado(telefono)
         return TEXTO_ASESOR
 
     # Si el cliente escribe palabras clave — resetear al menú
@@ -83,7 +87,28 @@ async def procesar_mensaje(telefono: str, msg: str, estado: dict) -> str:
         # ... resto del código del menú
 
         if opcion == "0":
-            fin_estado(telefono)
+            print(f">>> Insertando notificación asesor_urgente para {len(notifs)} usuarios")
+            inactivar_estado(telefono)
+            # Super notificación al área de Recepción
+            try:
+                from services.supabase_client import get_db
+                db = get_db()
+                recepcion = db.table("areas").select("id").eq("nombre", "Recepción").single().execute()
+                if recepcion.data:
+                    usuarios = db.table("usuarios_sistema").select("id").eq(
+                        "area_id", recepcion.data["id"]
+                    ).eq("activo", True).execute().data or []
+                    notifs = [{
+                        "usuario_id":  u["id"],
+                        "tipo":        "asesor_urgente",
+                        "titulo":      "🚨 Cliente solicita asesor — URGENTE",
+                        "descripcion": f"{telefono} solicita hablar con un asesor directamente",
+                        "ticket_id":   None,
+                    } for u in usuarios]
+                    if notifs:
+                        db.table("notificaciones").insert(notifs).execute()
+            except Exception as e:
+                print(f">>> Error notificando asesor urgente: {e}")
             return TEXTO_ASESOR
 
         if opcion == "6":
@@ -169,7 +194,7 @@ async def procesar_mensaje(telefono: str, msg: str, estado: dict) -> str:
         nombre_completo = estado.get("nombre", "").strip()
         tel_contacto    = estado.get("telefono_contacto", "")
 
-        fin_estado(telefono)
+        inactivar_estado(telefono)
         try:
             await _crear_ticket_desde_bot(
                 tramite_nombre=tramite,
@@ -205,7 +230,7 @@ async def procesar_mensaje(telefono: str, msg: str, estado: dict) -> str:
         correo_final    = estado.get("correo", "")
         tel_contacto    = estado.get("telefono_contacto", "")
 
-        fin_estado(telefono)
+        inactivar_estado(telefono)
         try:
             await _crear_ticket_desde_bot(
                 tramite_nombre="Compraventa de inmueble",
@@ -345,7 +370,7 @@ async def procesar_mensaje(telefono: str, msg: str, estado: dict) -> str:
         nombre  = estado.get("nombre_completo", estado.get("nombre", ""))
         numero  = estado.get("numero", "")
 
-        fin_estado(telefono)
+        inactivar_estado(telefono)
         checklist = CHECKLISTS.get("Cancelación de hipoteca", "")
 
         if all(r == "sí" for r in [r1, r2, r3, r4]):
@@ -421,7 +446,7 @@ async def procesar_mensaje(telefono: str, msg: str, estado: dict) -> str:
         tel_contacto    = estado.get("telefono_contacto", "")
         descripcion     = estado.get("descripcion", "")
 
-        fin_estado(telefono)
+        inactivar_estado(telefono)
         try:
             await _crear_ticket_desde_bot(
                 tramite_nombre="asesoría",

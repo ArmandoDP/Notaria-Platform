@@ -13,3 +13,6 @@ def set_estado(telefono: str, estado: dict) -> None:
 
 def fin_estado(telefono: str) -> None:
     conversaciones[telefono] = {"paso": "fin"}
+
+def inactivar_estado(telefono: str) -> None:
+    conversaciones[telefono] = {"paso": "inactivo"}
