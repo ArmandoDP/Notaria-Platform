@@ -87,9 +87,8 @@ async def procesar_mensaje(telefono: str, msg: str, estado: dict) -> str:
         # ... resto del código del menú
 
         if opcion == "0":
-            print(f">>> Insertando notificación asesor_urgente para {len(notifs)} usuarios")
+            print(f">>> Cliente eligió opción 0 — iniciando notificación urgente")
             inactivar_estado(telefono)
-            # Super notificación al área de Recepción
             try:
                 from services.supabase_client import get_db
                 db = get_db()
@@ -98,15 +97,17 @@ async def procesar_mensaje(telefono: str, msg: str, estado: dict) -> str:
                     usuarios = db.table("usuarios_sistema").select("id").eq(
                         "area_id", recepcion.data["id"]
                     ).eq("activo", True).execute().data or []
-                    notifs = [{
+                    print(f">>> Usuarios a notificar: {len(usuarios)}")
+                    notifs_urgentes = [{
                         "usuario_id":  u["id"],
                         "tipo":        "asesor_urgente",
                         "titulo":      "🚨 Cliente solicita asesor — URGENTE",
                         "descripcion": f"{telefono} solicita hablar con un asesor directamente",
                         "ticket_id":   None,
                     } for u in usuarios]
-                    if notifs:
-                        db.table("notificaciones").insert(notifs).execute()
+                    if notifs_urgentes:
+                        db.table("notificaciones").insert(notifs_urgentes).execute()
+                        print(f">>> Notificación urgente insertada para {len(notifs_urgentes)} usuarios")
             except Exception as e:
                 print(f">>> Error notificando asesor urgente: {e}")
             return TEXTO_ASESOR
