@@ -10,6 +10,42 @@ AZURE_OAI_BASE   = os.getenv("AZURE_OPENAI_ENDPOINT")
 AZURE_OAI_KEY    = os.getenv("AZURE_OPENAI_KEY")
 AZURE_OAI_DEPLOY = os.getenv("AZURE_OPENAI_DEPLOYMENT", "notaria-ai")
 
+
+# ── Normalización de caracteres OCR (Ceros vs Letras O/D/Q) ───────────────────
+def _normalizar_ceros_y_o(texto: str, es_curp: bool = False, es_rfc: bool = False) -> str:
+    """
+    Corrige la confusión de OCR entre '0' y 'O'/'Q'/'D' según las reglas de formato de CURP y RFC.
+    """
+    if not texto:
+        return ""
+    
+    texto = str(texto).upper().strip()
+    
+    # Normalización de CURP (18 caracteres)
+    if es_curp and len(texto) == 18:
+        chars = list(texto)
+        # Posiciones 4 a 9 son dígitos de la fecha de nacimiento (AAMMDD)
+        for idx in range(4, 10):
+            if chars[idx] in ("O", "Q", "D"):
+                chars[idx] = "0"
+        # Posición 17 (penúltimo dígito) siempre es numérico (0-9)
+        if chars[17] in ("O", "Q", "D"):
+            chars[17] = "0"
+        return "".join(chars)
+        
+    # Normalización de RFC (12 o 13 caracteres)
+    if es_rfc and len(texto) in (12, 13):
+        chars = list(texto)
+        # Persona física (13 chars) -> fecha inicia en índice 4
+        # Persona moral (12 chars)  -> fecha inicia en índice 3
+        offset = 4 if len(texto) == 13 else 3
+        for idx in range(offset, offset + 6):
+            if chars[idx] in ("O", "Q", "D"):
+                chars[idx] = "0"
+        return "".join(chars)
+        
+    return texto
+
 # ── Documentos permanentes ────────────────────────────────────────────────────
 DOCS_PERMANENTES = {"acta_nacimiento", "acta_matrimonio", "escritura", "poder_notarial", "acta_constitutiva"}
 
@@ -332,13 +368,21 @@ async def analizar_documento(
     if tipo in DOCS_PERMANENTES:
         vigente = True
 
-    # Validar CURP
+    # Normalizar ceros/O y validar CURP / RFC en los campos extraídos
     for clave, campo in campos.items():
-        if "curp" in clave.lower() and isinstance(campo, dict):
+        if isinstance(campo, dict) and "valor" in campo:
             val = campo.get("valor", "")
-            if val and len(val) != 18:
-                campo["confianza"] = min(campo.get("confianza", 0), 0.5)
-                campo["observacion"] = f"CURP inválido: {len(val)} chars"
+            
+            if "curp" in clave.lower():
+                val_corregido = _normalizar_ceros_y_o(val, es_curp=True)
+                campo["valor"] = val_corregido
+                if len(val_corregido) != 18:
+                    campo["confianza"] = min(campo.get("confianza", 0), 0.5)
+                    campo["observacion"] = f"CURP inválido: {len(val_corregido)} chars"
+                    
+            elif "rfc" in clave.lower():
+                val_corregido = _normalizar_ceros_y_o(val, es_rfc=True)
+                campo["valor"] = val_corregido
 
     # Determinar estado IA
     campos_criticos_vacios = [
