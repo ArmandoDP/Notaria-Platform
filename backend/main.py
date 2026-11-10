@@ -3,9 +3,16 @@ from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from routers import docs, twilio_wa, tickets, usuarios, chat, tramites, meta_webhook
 import os
+import logging
 from dotenv import load_dotenv
 
 load_dotenv()
+
+# Para que se impriman los logger.info() de nuestros routers en Railway
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 
 
 @asynccontextmanager
