@@ -1,7 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
-from routers import docs, twilio_wa, tickets, usuarios, chat, tramites
+from routers import docs, twilio_wa, tickets, usuarios, chat, tramites, meta_webhook
 import os
 from dotenv import load_dotenv
 
@@ -36,6 +36,7 @@ app.include_router(twilio_wa.router, prefix="/api/twilio", tags=["Twilio WA"])
 app.include_router(tickets.router,  prefix="/api/tickets", tags=["Tickets"])
 app.include_router(tramites.router, prefix="/api/tramites", tags=["Trámites"])
 app.include_router(usuarios.router,  prefix="/api/usuarios", tags=["Usuarios"])
+app.include_router(meta_webhook.router, prefix="/api/meta", tags=["Meta Webhook"])
 app.include_router(chat.router, prefix="/api/chat", tags=["Chat IA"])
 
 @app.get("/health")
