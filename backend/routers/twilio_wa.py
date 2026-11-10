@@ -1,11 +1,10 @@
-from xmlrpc import client
-
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 from typing import Optional
 from services.supabase_client import get_db
 from services.twilio_service  import send_wa_recordatorio
+from services.meta_service    import enviar_texto as meta_enviar_texto, MetaError, MetaVentanaExpirada
 from .wa_state   import get_estado
 from .wa_flujos  import procesar_mensaje
 import os
@@ -163,17 +162,43 @@ async def enviar_mensaje_manual(request: Request):
 
     # Obtener número del área desde la conversación
     numero_from = None
+    meta_phone_number_id = None
     if conv_id:
         try:
             print(f">>> conv_id recibido: '{conv_id}'")
             conv = db.table("conversaciones_wa").select(
-                "area_id, areas(nombre, numero_twilio)"
+                "area_id, areas(nombre, numero_twilio, meta_phone_number_id)"
             ).eq("id", conv_id).single().execute()
             print(f">>> área de la conv: {conv.data}")
             if conv.data and conv.data.get("areas"):
-                numero_from = conv.data["areas"].get("numero_twilio")
+                numero_from          = conv.data["areas"].get("numero_twilio")
+                meta_phone_number_id = conv.data["areas"].get("meta_phone_number_id")
         except Exception as e:
             print(f">>> Error obteniendo número del área: {e}")
+
+    # Si el área ya está migrada a Meta, se envía por Graph API y no por Twilio
+    if meta_phone_number_id:
+        print(f">>> Área migrada a Meta — enviando por phone_number_id {meta_phone_number_id}")
+        try:
+            wamid = await meta_enviar_texto(meta_phone_number_id, telefono, mensaje)
+            print(f">>> OK Meta — wamid: {wamid}")
+        except MetaVentanaExpirada:
+            raise HTTPException(500, "No se pudo enviar: ventana de 24hrs expirada (plantillas de Meta pendientes)")
+        except MetaError as e:
+            raise HTTPException(500, f"Error enviando WhatsApp por Meta: {str(e)}")
+
+        if conv_id:
+            db.table("mensajes_wa").insert({
+                "conversacion_id": conv_id,
+                "direccion":       "saliente",
+                "contenido":       mensaje,
+            }).execute()
+            db.table("conversaciones_wa").update({
+                "ultimo_mensaje":    mensaje,
+                "ultimo_mensaje_at": "now()",
+            }).eq("id", conv_id).execute()
+
+        return {"ok": True, "canal": "meta"}
 
     # Fallback — número de Recepción
     if not numero_from:
@@ -208,7 +233,7 @@ async def enviar_mensaje_manual(request: Request):
     print(f">>> numero_from BD: '{numero_from}' len: {len(numero_from)}")
     print(f">>> numero_from_twilio: '{numero_from_twilio}'")
 
-    from services.twilio_service import _get_client
+    from services.twilio_service import _get_client, get_templates
     client = _get_client()
     if client:
         try:
