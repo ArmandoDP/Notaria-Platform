@@ -7,14 +7,17 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print("🏛️  Notaría N3 API — iniciando...")
     yield
 
+
 app = FastAPI(
     title="Notaría Pública No. 3 — API",
     version="2.0.0",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
@@ -31,13 +34,15 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-app.include_router(docs.router,     prefix="/api/docs",    tags=["Documentos"])
-app.include_router(twilio_wa.router, prefix="/api/twilio", tags=["Twilio WA"])
-app.include_router(tickets.router,  prefix="/api/tickets", tags=["Tickets"])
-app.include_router(tramites.router, prefix="/api/tramites", tags=["Trámites"])
+app.include_router(docs.router,      prefix="/api/docs",     tags=["Documentos"])
+app.include_router(twilio_wa.router, prefix="/api/twilio",   tags=["Twilio WA"])
+app.include_router(tickets.router,   prefix="/api/tickets",  tags=["Tickets"])
+app.include_router(tramites.router,  prefix="/api/tramites", tags=["Trámites"])
 app.include_router(usuarios.router,  prefix="/api/usuarios", tags=["Usuarios"])
-app.include_router(meta_webhook.router, prefix="/api/meta", tags=["Meta Webhook"])
-app.include_router(chat.router, prefix="/api/chat", tags=["Chat IA"])
+# Sin prefix aquí: meta_webhook.py ya trae prefix="/api/meta" en su APIRouter
+app.include_router(meta_webhook.router, tags=["Meta Webhook"])
+app.include_router(chat.router,      prefix="/api/chat",     tags=["Chat IA"])
+
 
 @app.get("/health")
 async def health():
