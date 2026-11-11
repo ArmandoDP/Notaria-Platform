@@ -1,14 +1,13 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
-from routers import docs, twilio_wa, tickets, usuarios, chat, tramites, meta_webhook
+from routers import docs, twilio_wa, tickets, usuarios, chat, tramites, meta_webhook, meta_chat
 import os
 import logging
 from dotenv import load_dotenv
 
 load_dotenv()
 
-# Para que se impriman los logger.info() de nuestros routers en Railway
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -23,7 +22,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="Notaría Pública No. 3 — API",
-    version="2.0.0",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -46,8 +45,9 @@ app.include_router(twilio_wa.router, prefix="/api/twilio",   tags=["Twilio WA"])
 app.include_router(tickets.router,   prefix="/api/tickets",  tags=["Tickets"])
 app.include_router(tramites.router,  prefix="/api/tramites", tags=["Trámites"])
 app.include_router(usuarios.router,  prefix="/api/usuarios", tags=["Usuarios"])
-# Sin prefix aquí: meta_webhook.py ya trae prefix="/api/meta" en su APIRouter
-app.include_router(meta_webhook.router, tags=["Meta Webhook"])
+# Sin prefix: meta_webhook y meta_chat ya traen prefix="/api/meta"
+app.include_router(meta_webhook.router)
+app.include_router(meta_chat.router)
 app.include_router(chat.router,      prefix="/api/chat",     tags=["Chat IA"])
 
 
