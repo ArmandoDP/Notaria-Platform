@@ -43,7 +43,7 @@ async def verificar_y_notificar_parte_completa(ticket_id: str, parte_id: str | N
             return
 
         # Verificar si todos los obligatorios están subidos
-        obligatorios = [d for d in docs if d.get("doc_tipos_config", {}).get("obligatorio")]
+        obligatorios = [d for d in docs if (d.get("doc_tipos_config") or {}).get("obligatorio")]
         if not obligatorios:
             return
 
@@ -74,7 +74,7 @@ async def verificar_y_notificar_parte_completa(ticket_id: str, parte_id: str | N
         # Construir lista de documentos subidos
         docs_info = []
         for d in docs:
-            cfg    = d.get("doc_tipos_config", {})
+            cfg    = d.get("doc_tipos_config") or {}
             nombre = cfg.get("nombre", "Documento")
             estado = d["estado"]
             emoji  = "✅" if estado == "validado" else "📎" if estado in ("recibido", "ocr_procesado") else "⚠️"
@@ -164,9 +164,12 @@ async def subir_documento(
         "datos_ocr":   {},
     }
 
-    existing = db.table("documentos").select("id").eq(
+    consulta = db.table("documentos").select("id").eq(
         "ticket_id", ticket_id
-    ).eq("doc_tipo_id", doc_tipo_id).execute()
+    ).eq("doc_tipo_id", doc_tipo_id)
+    if parte_id:
+        consulta = consulta.eq("parte_id", parte_id)
+    existing = consulta.execute()
 
     if existing.data:
         doc_id = existing.data[0]["id"]
@@ -312,7 +315,7 @@ async def descargar_expediente(ticket_id: str):
         raise HTTPException(404, "Ticket no encontrado")
 
     documentos = db.table("documentos").select(
-        "id, estado, archivo_url, doc_tipos_config(nombre, obligatorio, para_rol)"
+        "id, estado, archivo_url, nombre_archivo, doc_tipo_id, doc_tipos_config(nombre, obligatorio, para_rol)"
     ).eq("ticket_id", ticket_id).execute()
 
     if not documentos.data:
@@ -334,22 +337,33 @@ async def descargar_expediente(ticket_id: str):
 
     from services.azure_storage import download_blob_bytes
 
+    usados: set = set()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
         for doc in docs_con_archivo:
             config   = doc.get("doc_tipos_config") or {}
-            para_rol = config.get("para_rol", "operacion")
-            nombre   = config.get("nombre", "documento")
-
-            carpeta = rol_a_nombre.get(para_rol, para_rol.replace("_", " ").title()) \
-                      if para_rol and para_rol not in ("operacion", "inmueble") \
-                      else "Documentos de la operación"
-
             blob_url = doc["archivo_url"]
             ext      = blob_url.split(".")[-1].split("?")[0] if "." in blob_url else "pdf"
 
+            if not doc.get("doc_tipo_id"):
+                carpeta = "Sin clasificar"
+                nombre  = (doc.get("nombre_archivo") or "documento").rsplit(".", 1)[0]
+            else:
+                para_rol = config.get("para_rol") or "operacion"
+                nombre   = config.get("nombre") or "documento"
+                carpeta  = rol_a_nombre.get(para_rol, para_rol.replace("_", " ").title()) \
+                           if para_rol not in ("operacion", "inmueble") \
+                           else "Documentos de la operación"
+
+            ruta = f"{numero_ticket}/{carpeta}/{nombre}.{ext}"
+            n = 2
+            while ruta in usados:
+                ruta = f"{numero_ticket}/{carpeta}/{nombre} ({n}).{ext}"
+                n += 1
+            usados.add(ruta)
+
             try:
                 contenido = await download_blob_bytes(blob_url)
-                zf.writestr(f"{numero_ticket}/{carpeta}/{nombre}.{ext}", contenido)
+                zf.writestr(ruta, contenido)
             except Exception as e:
                 print(f">>> Error descargando {blob_url}: {e}")
                 continue
@@ -455,3 +469,222 @@ async def upload_observacion(
     except Exception as e:
         print(f">>> Error subiendo archivo de observación: {e}")
         raise HTTPException(500, f"Error al subir archivo: {str(e)}")
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Bandeja de documentos: subida masiva y clasificación
+# ═════════════════════════════════════════════════════════════════════════════
+import re
+import unicodedata
+from pydantic import BaseModel
+
+TIPOS_PERMITIDOS = {"image/jpeg", "image/png", "image/webp", "application/pdf"}
+MAX_BYTES = 25 * 1024 * 1024
+
+# Palabras que suelen venir en el nombre de archivo y a qué se refieren
+SINONIMOS = {
+    "ine": {"ine", "ife", "credencial", "elector", "identificacion"},
+    "credencial": {"ine", "ife", "credencial", "elector"},
+    "identificacion": {"ine", "identificacion", "pasaporte", "credencial"},
+    "curp": {"curp"},
+    "rfc": {"rfc", "constancia", "fiscal", "csf", "sat", "situacion"},
+    "fiscal": {"rfc", "constancia", "fiscal", "csf", "sat"},
+    "csf": {"rfc", "constancia", "fiscal", "csf"},
+    "domicilio": {"domicilio", "comprobante", "luz", "agua", "cfe", "telmex", "recibo"},
+    "comprobante": {"comprobante", "domicilio", "recibo"},
+    "nacimiento": {"nacimiento", "acta", "nac"},
+    "matrimonio": {"matrimonio", "acta"},
+    "acta": {"acta"},
+    "escritura": {"escritura", "antecedente", "testimonio"},
+    "predial": {"predial", "catastro", "impuesto"},
+    "avaluo": {"avaluo", "avaluos"},
+    "pasaporte": {"pasaporte", "passport"},
+}
+VACIAS = {"de", "del", "la", "las", "el", "los", "y", "o", "a", "en", "por", "para", "con", "copia",
+          "documento", "doc", "scan", "img", "image", "pdf", "jpg", "jpeg", "png", "file", "archivo", "whatsapp"}
+
+
+def _normalizar(texto: str) -> set[str]:
+    texto = unicodedata.normalize("NFD", (texto or "").lower())
+    texto = "".join(c for c in texto if unicodedata.category(c) != "Mn")
+    return {p for p in re.split(r"[^a-z0-9]+", texto) if len(p) >= 2 and p not in VACIAS and not p.isdigit()}
+
+
+def _expandir(palabras: set[str]) -> set[str]:
+    salida = set(palabras)
+    for p in palabras:
+        salida |= SINONIMOS.get(p, set())
+    return salida
+
+
+def _etiqueta_slot(slot: dict, partes: dict) -> str:
+    cfg = slot.get("doc_tipos_config") or {}
+    nombre = cfg.get("nombre") or "Documento"
+    parte = partes.get(slot.get("parte_id") or "")
+    if parte:
+        quien = parte.get("nombre_completo") or (parte.get("rol") or "").replace("_", " ")
+        return f"{nombre} · {quien}"
+    rol = cfg.get("para_rol")
+    if rol and rol not in ("operacion", "inmueble"):
+        return f"{nombre} · {rol.replace('_', ' ')}"
+    return nombre
+
+
+def _sugerir_destino(nombre_archivo: str, slots: list[dict], partes: dict) -> tuple[dict | None, int, bool]:
+    """Devuelve (slot, puntaje, seguro). Solo es 'seguro' si gana claramente y está vacío."""
+    palabras = _expandir(_normalizar(nombre_archivo.rsplit(".", 1)[0]))
+    if not palabras:
+        return None, 0, False
+
+    puntajes = []
+    for slot in slots:
+        cfg = slot.get("doc_tipos_config") or {}
+        tipo = _expandir(_normalizar(cfg.get("nombre") or ""))
+        puntos = 2 * len(palabras & tipo)
+        if puntos == 0:
+            continue
+        parte = partes.get(slot.get("parte_id") or "") or {}
+        quien = _normalizar(parte.get("nombre_completo") or "") | _normalizar(parte.get("rol") or cfg.get("para_rol") or "")
+        puntos += len(palabras & quien)
+        puntajes.append((puntos, slot))
+
+    if not puntajes:
+        return None, 0, False
+    puntajes.sort(key=lambda x: x[0], reverse=True)
+    mejor_puntos, mejor = puntajes[0]
+    segundo = puntajes[1][0] if len(puntajes) > 1 else 0
+    seguro = mejor_puntos >= 2 and mejor_puntos > segundo and not mejor.get("archivo_url")
+    return mejor, mejor_puntos, seguro
+
+
+def _slots_y_partes(db, ticket_id: str) -> tuple[list[dict], dict]:
+    slots = db.table("documentos").select(
+        "id, doc_tipo_id, parte_id, estado, archivo_url, doc_tipos_config(nombre, para_rol, descripcion_vigencia)"
+    ).eq("ticket_id", ticket_id).not_.is_("doc_tipo_id", "null").execute().data or []
+    partes = {p["id"]: p for p in (db.table("partes").select("id, rol, nombre_completo").eq("ticket_id", ticket_id).execute().data or [])}
+    return slots, partes
+
+
+async def _mover_a_slot(db, suelto: dict, slot: dict, partes: dict, motivo: str):
+    """Pone el archivo del documento suelto en su lugar y lanza el análisis con IA."""
+    cfg = slot.get("doc_tipos_config") or {}
+    db.table("documentos").update({
+        "archivo_url":    suelto["archivo_url"],
+        "nombre_archivo": suelto.get("nombre_archivo"),
+        "estado":         "recibido",
+        "datos_ocr":      {},
+        "sugerencia":     None,
+    }).eq("id", slot["id"]).execute()
+    db.table("documentos").delete().eq("id", suelto["id"]).execute()
+
+    db.table("ticket_eventos").insert({
+        "ticket_id":   suelto["ticket_id"],
+        "tipo":        "doc_subido",
+        "descripcion": f"{motivo}: {_etiqueta_slot(slot, partes)} ({suelto.get('nombre_archivo') or 'archivo'})",
+    }).execute()
+
+    asyncio.create_task(_analizar_y_actualizar(
+        doc_id=slot["id"],
+        blob_url=suelto["archivo_url"],
+        nombre_doc=cfg.get("nombre") or "Documento",
+        descripcion_vigencia=cfg.get("descripcion_vigencia") or "",
+        ticket_id=suelto["ticket_id"],
+        parte_id=slot.get("parte_id"),
+    ))
+
+
+@router.post("/upload-masivo")
+async def subir_masivo(
+    ticket_id: str = Form(...),
+    archivos:  list[UploadFile] = File(...),
+):
+    """Recibe muchos archivos sin clasificar. Los que se reconocen por nombre se acomodan solos."""
+    db = get_db()
+    slots, partes = _slots_y_partes(db, ticket_id)
+    ocupados: set[str] = set()
+    resultados = []
+
+    for archivo in archivos:
+        nombre = archivo.filename or "archivo"
+        try:
+            if archivo.content_type not in TIPOS_PERMITIDOS:
+                resultados.append({"nombre": nombre, "ok": False, "error": "Formato no permitido (usa PDF, JPG o PNG)"})
+                continue
+            contenido = await archivo.read()
+            if len(contenido) > MAX_BYTES:
+                resultados.append({"nombre": nombre, "ok": False, "error": "El archivo pesa más de 25 MB"})
+                continue
+
+            blob_url = await upload_to_blob(
+                contenido=contenido,
+                filename=nombre,
+                content_type=archivo.content_type,
+                ticket_id=ticket_id,
+                doc_tipo_id="sin-clasificar",
+            )
+            fila = db.table("documentos").insert({
+                "ticket_id":      ticket_id,
+                "doc_tipo_id":    None,
+                "parte_id":       None,
+                "estado":         "sin_clasificar",
+                "archivo_url":    blob_url,
+                "nombre_archivo": nombre,
+                "datos_ocr":      {},
+            }).execute().data[0]
+
+            disponibles = [s for s in slots if s["id"] not in ocupados]
+            slot, puntos, seguro = _sugerir_destino(nombre, disponibles, partes)
+
+            if slot and seguro:
+                await _mover_a_slot(db, fila, slot, partes, "Clasificado automáticamente")
+                ocupados.add(slot["id"])
+                resultados.append({"nombre": nombre, "ok": True, "clasificado_en": _etiqueta_slot(slot, partes)})
+                continue
+
+            if slot:
+                db.table("documentos").update({
+                    "sugerencia": {"destino_id": slot["id"], "nombre": _etiqueta_slot(slot, partes), "puntaje": puntos},
+                }).eq("id", fila["id"]).execute()
+            resultados.append({"nombre": nombre, "ok": True, "sugerencia": _etiqueta_slot(slot, partes) if slot else None})
+        except Exception as e:
+            print(f">>> Error en subida masiva ({nombre}): {e}")
+            resultados.append({"nombre": nombre, "ok": False, "error": "No se pudo subir"})
+
+    subidos = sum(1 for r in resultados if r["ok"])
+    if subidos:
+        db.table("ticket_eventos").insert({
+            "ticket_id":   ticket_id,
+            "tipo":        "doc_subido",
+            "descripcion": f"Se subieron {subidos} archivo{'s' if subidos != 1 else ''} a la bandeja de documentos",
+        }).execute()
+
+    return {"resultados": resultados}
+
+
+class Clasificar(BaseModel):
+    destino_id: str
+    reemplazar: bool = False
+
+
+@router.post("/{doc_id}/clasificar")
+async def clasificar_documento(doc_id: str, datos: Clasificar):
+    """Pone un archivo suelto en el lugar de un documento requerido (tipo + parte)."""
+    db = get_db()
+    suelto = db.table("documentos").select("*").eq("id", doc_id).single().execute().data
+    if not suelto:
+        raise HTTPException(404, "Archivo no encontrado")
+    if suelto.get("doc_tipo_id"):
+        raise HTTPException(400, "Este archivo ya está clasificado")
+
+    slot = db.table("documentos").select(
+        "id, ticket_id, doc_tipo_id, parte_id, estado, archivo_url, doc_tipos_config(nombre, para_rol, descripcion_vigencia)"
+    ).eq("id", datos.destino_id).single().execute().data
+    if not slot or slot["ticket_id"] != suelto["ticket_id"]:
+        raise HTTPException(404, "Ese documento no pertenece a este expediente")
+
+    if slot.get("archivo_url") and not datos.reemplazar:
+        raise HTTPException(409, {"codigo": "ocupado", "mensaje": "Ese lugar ya tiene un archivo. ¿Quieres reemplazarlo?"})
+
+    _, partes = _slots_y_partes(db, suelto["ticket_id"])
+    await _mover_a_slot(db, suelto, slot, partes, "Clasificado")
+    return {"ok": True, "destino_id": slot["id"]}
