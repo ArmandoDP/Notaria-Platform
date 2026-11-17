@@ -271,6 +271,13 @@ def texto_plantilla(tpl: dict) -> str:
     return ""
 
 
+def botones_plantilla(tpl: dict) -> list[str]:
+    for comp in tpl.get("components", []):
+        if comp.get("type") == "BUTTONS":
+            return [b.get("text", "") for b in comp.get("buttons", []) if b.get("text")]
+    return []
+
+
 def contar_parametros(texto: str) -> int:
     nums = [int(n) for n in re.findall(r"\{\{(\d+)\}\}", texto or "")]
     return max(nums) if nums else 0

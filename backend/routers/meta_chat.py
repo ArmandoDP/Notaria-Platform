@@ -1,9 +1,10 @@
 """
-Endpoints que usa el chat del CRM para enviar por Meta:
-texto, archivos, notas de voz, ubicación, plantillas, nueva conversación y leídos.
+Endpoints que usa el CRM para enviar por Meta:
+texto, archivos, notas de voz, ubicación, plantillas, nueva conversación, recordatorios y leídos.
 """
 import os
 import logging
+from datetime import datetime, timezone, timedelta
 from fastapi import APIRouter, HTTPException, UploadFile, File, Form
 from pydantic import BaseModel
 from typing import Optional
@@ -11,8 +12,8 @@ from services.supabase_client import get_db
 from services.meta_service import (
     enviar_texto, enviar_mensaje, enviar_ubicacion, enviar_plantilla, marcar_leido,
     subir_media, convertir_audio, tipo_para_mime, mime_base, listar_plantillas,
-    texto_plantilla, contar_parametros, normalizar_para_crm,
-    MetaError, MetaVentanaExpirada, LIMITES,
+    resolver_plantilla, texto_plantilla, contar_parametros, renderizar, botones_plantilla,
+    normalizar_para_crm, MetaError, MetaVentanaExpirada, LIMITES,
 )
 from services.wa_store import (
     guardar_mensaje, actualizar_conversacion, subir_a_storage, preview,
@@ -23,14 +24,20 @@ logger = logging.getLogger("meta_chat")
 
 router = APIRouter(prefix="/api/meta", tags=["meta-chat"])
 
-TPL_APERTURA_RECEPCION = os.getenv("META_TPL_APERTURA_RECEPCION", "notaria3_atencion_cliente")
-TPL_APERTURA_AREA = os.getenv("META_TPL_APERTURA_AREA", "notaria3_contacto_area")
+# Las únicas plantillas que ven los asesores, en este orden
+PLANTILLAS_VISIBLES = [
+    p.strip() for p in os.getenv(
+        "META_PLANTILLAS_VISIBLES", "apertura,recordatorio_2,reactivar_2,confirmacion_2,documentos"
+    ).split(",") if p.strip()
+]
+PLANTILLA_APERTURA = os.getenv("META_PLANTILLA_APERTURA", "apertura")
+FIRMA_GENERICA = "el equipo de la notaría"
 
 
 # ─── Utilidades ───────────────────────────────────────────────────────────────
 def _contexto(db, conv_id: str) -> dict:
     r = db.table("conversaciones_wa").select(
-        "id, telefono, nombre, area_id, areas(nombre, meta_phone_number_id)"
+        "id, telefono, nombre, area_id, ultimo_entrante_at, areas(nombre, meta_phone_number_id)"
     ).eq("id", conv_id).limit(1).execute()
     if not r.data:
         raise HTTPException(404, "Conversación no encontrada")
@@ -57,6 +64,33 @@ def _registrar_saliente(db, conv_id: str, tipo: str, contenido: str, **campos) -
     return fila
 
 
+def _ventana_abierta(conv: dict | None) -> bool:
+    """True si el cliente escribió en las últimas 24 h (se puede mandar texto libre, sin costo)."""
+    if not conv or not conv.get("ultimo_entrante_at"):
+        return False
+    try:
+        ultimo = datetime.fromisoformat(str(conv["ultimo_entrante_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return datetime.now(timezone.utc) - ultimo < timedelta(hours=23, minutes=55)
+
+
+async def _enviar_apertura(phone_id: str, telefono: str, conv: dict | None, clave: str, params: list[str]):
+    """
+    Regla de Arturo: si el cliente escribió en las últimas 24 h, el texto va como mensaje normal (gratis);
+    si no, va como plantilla. Regresa (wamid, texto, tipo, nombre_plantilla).
+    """
+    if _ventana_abierta(conv):
+        tpl = await resolver_plantilla(clave)
+        n = contar_parametros(texto_plantilla(tpl))
+        valores = [str(p) for p in params][:n] + ["-"] * max(0, n - len(params))
+        texto = renderizar(texto_plantilla(tpl), valores)
+        wamid = await enviar_texto(phone_id, telefono, texto)
+        return wamid, texto, "text", None
+    wamid, texto, nombre_real = await enviar_plantilla(phone_id, telefono, clave, params)
+    return wamid, texto, "template", nombre_real
+
+
 # ─── Texto ────────────────────────────────────────────────────────────────────
 class EnviarTexto(BaseModel):
     conversacion_id: str
@@ -75,9 +109,7 @@ async def enviar(datos: EnviarTexto):
         wamid = await enviar_texto(conv["phone_id"], conv["telefono"], texto, datos.responde_a)
     except MetaError as e:
         _error_meta(e)
-    return _registrar_saliente(
-        db, conv["id"], "text", texto, wa_message_id=wamid, responde_a=datos.responde_a
-    )
+    return _registrar_saliente(db, conv["id"], "text", texto, wa_message_id=wamid, responde_a=datos.responde_a)
 
 
 # ─── Archivos y notas de voz ──────────────────────────────────────────────────
@@ -117,9 +149,7 @@ async def enviar_media(
             contenido_wa["caption"] = caption
         if tipo == "document":
             contenido_wa["filename"] = nombre
-        wamid = await enviar_mensaje(
-            conv["phone_id"], conv["telefono"], tipo, contenido_wa, responde_a or None
-        )
+        wamid = await enviar_mensaje(conv["phone_id"], conv["telefono"], tipo, contenido_wa, responde_a or None)
     except MetaError as e:
         _error_meta(e)
 
@@ -146,9 +176,7 @@ async def enviar_ubic(datos: EnviarUbicacion):
     db = get_db()
     conv = _contexto(db, datos.conversacion_id)
     try:
-        wamid = await enviar_ubicacion(
-            conv["phone_id"], conv["telefono"], datos.lat, datos.lng, datos.nombre, datos.direccion
-        )
+        wamid = await enviar_ubicacion(conv["phone_id"], conv["telefono"], datos.lat, datos.lng, datos.nombre, datos.direccion)
     except MetaError as e:
         _error_meta(e)
     return _registrar_saliente(
@@ -158,15 +186,19 @@ async def enviar_ubic(datos: EnviarUbicacion):
     )
 
 
-# ─── Plantillas ───────────────────────────────────────────────────────────────
+# ─── Plantillas (solo las 5 nuevas) ───────────────────────────────────────────
 @router.get("/plantillas")
 async def plantillas(forzar: bool = False):
     try:
         tpls = await listar_plantillas(forzar=forzar)
     except MetaError as e:
         raise HTTPException(502, {"codigo": "meta", "mensaje": str(e)})
+    por_nombre = {t["name"]: t for t in tpls}
     salida = []
-    for t in tpls:
+    for nombre in PLANTILLAS_VISIBLES:
+        t = por_nombre.get(nombre)
+        if not t:
+            continue   # todavía no aprobada
         texto = texto_plantilla(t)
         salida.append({
             "nombre": t["name"],
@@ -174,8 +206,9 @@ async def plantillas(forzar: bool = False):
             "categoria": t.get("category"),
             "texto": texto,
             "parametros": contar_parametros(texto),
+            "botones": botones_plantilla(t),
         })
-    return sorted(salida, key=lambda x: x["nombre"])
+    return salida
 
 
 class EnviarPlantilla(BaseModel):
@@ -186,12 +219,12 @@ class EnviarPlantilla(BaseModel):
 
 @router.post("/enviar-plantilla")
 async def enviar_tpl(datos: EnviarPlantilla):
+    if datos.plantilla not in PLANTILLAS_VISIBLES:
+        raise HTTPException(400, "Esa plantilla ya no está disponible")
     db = get_db()
     conv = _contexto(db, datos.conversacion_id)
     try:
-        wamid, texto, nombre_real = await enviar_plantilla(
-            conv["phone_id"], conv["telefono"], datos.plantilla, datos.parametros
-        )
+        wamid, texto, nombre_real = await enviar_plantilla(conv["phone_id"], conv["telefono"], datos.plantilla, datos.parametros)
     except MetaError as e:
         _error_meta(e)
     return _registrar_saliente(db, conv["id"], "template", texto, wa_message_id=wamid, plantilla=nombre_real)
@@ -202,6 +235,8 @@ class NuevaConversacion(BaseModel):
     telefono: str
     nombre: Optional[str] = None
     area_id: Optional[str] = None
+    plantilla: Optional[str] = None
+    parametros: list[str] = []
 
 
 @router.post("/nueva-conversacion")
@@ -211,6 +246,11 @@ async def nueva_conversacion(datos: NuevaConversacion):
     if len(telefono) != 13:
         raise HTTPException(400, "Escribe el número a 10 dígitos, por ejemplo 4611234567")
 
+    clave = datos.plantilla or PLANTILLA_APERTURA
+    if clave not in PLANTILLAS_VISIBLES:
+        raise HTTPException(400, "Esa plantilla ya no está disponible")
+
+    # Número desde el que se envía: el del área elegida (o Recepción si no tiene)
     area = None
     if datos.area_id:
         r = db.table("areas").select("id, nombre, meta_phone_number_id").eq("id", datos.area_id).limit(1).execute()
@@ -222,28 +262,96 @@ async def nueva_conversacion(datos: NuevaConversacion):
     if not area or not area.get("meta_phone_number_id"):
         raise HTTPException(400, "No hay un número de Meta configurado para iniciar la conversación")
 
-    if area["nombre"] == "Recepción":
-        clave, params = TPL_APERTURA_RECEPCION, []
-    else:
-        clave, params = TPL_APERTURA_AREA, [area["nombre"]]
+    params = datos.parametros or [area["nombre"], FIRMA_GENERICA]
+
+    existente = db.table("conversaciones_wa").select("id, ultimo_entrante_at").eq(
+        "telefono", telefono).eq("area_id", area["id"]).eq("activa", True).limit(1).execute().data
+    conv_previa = existente[0] if existente else None
 
     try:
-        wamid, texto, nombre_real = await enviar_plantilla(area["meta_phone_number_id"], telefono, clave, params)
+        wamid, texto, tipo, nombre_real = await _enviar_apertura(area["meta_phone_number_id"], telefono, conv_previa, clave, params)
     except MetaError as e:
         _error_meta(e)
 
     conv = buscar_o_crear_conversacion(db, telefono, area["id"], (datos.nombre or "").strip() or None)
     if not conv:
         raise HTTPException(500, "No se pudo crear la conversación")
-    _registrar_saliente(db, conv["id"], "template", texto, wa_message_id=wamid, plantilla=nombre_real)
+    if datos.nombre and datos.nombre.strip() and conv.get("nombre") in (None, "", telefono):
+        db.table("conversaciones_wa").update({"nombre": datos.nombre.strip()}).eq("id", conv["id"]).execute()
+    _registrar_saliente(db, conv["id"], tipo, texto, wa_message_id=wamid, plantilla=nombre_real)
 
-    completa = db.table("conversaciones_wa").select("*, areas(nombre, color_hex)").eq(
-        "id", conv["id"]
-    ).single().execute()
-    return completa.data
+    completa = db.table("conversaciones_wa").select("*, areas(nombre, color_hex)").eq("id", conv["id"]).single().execute()
+    resultado = completa.data or {}
+    resultado["enviado_como"] = "texto" if tipo == "text" else "plantilla"
+    return resultado
 
 
-# ─── Marcar como leído (palomitas azules para el cliente) ────────────────────
+# ─── Plantilla desde un ticket (recordatorio, documentos…) ────────────────────
+class PlantillaTicket(BaseModel):
+    ticket_id: str
+    plantilla: str = "recordatorio_2"
+    parametros: list[str] = []
+    asesor: Optional[str] = None
+
+
+@router.post("/plantilla-ticket")
+async def plantilla_ticket(datos: PlantillaTicket):
+    if datos.plantilla not in PLANTILLAS_VISIBLES:
+        raise HTTPException(400, "Esa plantilla ya no está disponible")
+    db = get_db()
+    t = db.table("tickets").select(
+        "id, numero, area_id, areas(nombre, meta_phone_number_id), partes(nombre_completo, telefono, orden)"
+    ).eq("id", datos.ticket_id).limit(1).execute().data
+    if not t:
+        raise HTTPException(404, "Ticket no encontrado")
+    ticket = t[0]
+
+    partes = sorted(ticket.get("partes") or [], key=lambda p: p.get("orden") or 0)
+    parte = next((p for p in partes if (p.get("telefono") or "").strip()), None)
+    if not parte:
+        raise HTTPException(400, "Ninguna parte del expediente tiene teléfono")
+    telefono = normalizar_para_crm(parte["telefono"])
+    if len(telefono) != 13:
+        raise HTTPException(400, f"El teléfono de {parte.get('nombre_completo') or 'la parte'} no es válido")
+
+    area = ticket.get("areas") or {}
+    area_id = ticket.get("area_id")
+    phone_id = area.get("meta_phone_number_id")
+    if not phone_id:
+        r = db.table("areas").select("id, nombre, meta_phone_number_id").eq("nombre", "Recepción").limit(1).execute()
+        if not r.data or not r.data[0].get("meta_phone_number_id"):
+            raise HTTPException(400, "No hay un número de Meta para enviar")
+        area, area_id, phone_id = r.data[0], r.data[0]["id"], r.data[0]["meta_phone_number_id"]
+
+    params = datos.parametros or [area.get("nombre") or "Recepción", (datos.asesor or "").strip() or FIRMA_GENERICA]
+
+    existente = db.table("conversaciones_wa").select("id, ultimo_entrante_at").eq(
+        "telefono", telefono).eq("area_id", area_id).eq("activa", True).limit(1).execute().data
+    conv_previa = existente[0] if existente else None
+
+    try:
+        wamid, texto, tipo, nombre_real = await _enviar_apertura(phone_id, telefono, conv_previa, datos.plantilla, params)
+    except MetaError as e:
+        _error_meta(e)
+
+    conv = buscar_o_crear_conversacion(db, telefono, area_id, parte.get("nombre_completo"))
+    if conv:
+        if not conv.get("ticket_id"):
+            try:
+                db.table("conversaciones_wa").update({"ticket_id": ticket["id"]}).eq("id", conv["id"]).execute()
+            except Exception:
+                pass
+        _registrar_saliente(db, conv["id"], tipo, texto, wa_message_id=wamid, plantilla=nombre_real)
+
+    db.table("ticket_eventos").insert({
+        "ticket_id":   ticket["id"],
+        "tipo":        "wa_enviado",
+        "descripcion": f"WhatsApp enviado a {parte.get('nombre_completo') or telefono}: {datos.plantilla.replace('_2', '')}",
+    }).execute()
+    return {"ok": True, "telefono": telefono, "enviado_como": "texto" if tipo == "text" else "plantilla"}
+
+
+# ─── Marcar como leído ────────────────────────────────────────────────────────
 class MarcarLeido(BaseModel):
     conversacion_id: str
 

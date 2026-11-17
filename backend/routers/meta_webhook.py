@@ -20,6 +20,9 @@ router = APIRouter(prefix="/api/meta", tags=["meta"])
 
 META_VERIFY_TOKEN = os.getenv("META_VERIFY_TOKEN")
 
+# El bot automático de Recepción (menú 1-7) queda APAGADO. Para prenderlo: BOT_RECEPCION_ACTIVO=true
+BOT_RECEPCION_ACTIVO = os.getenv("BOT_RECEPCION_ACTIVO", "false").strip().lower() in ("1", "true", "si", "sí")
+
 # Meta a veces reintenta el mismo evento: evitamos procesarlo dos veces
 _procesados = deque(maxlen=2000)
 _procesados_set = set()
@@ -243,8 +246,8 @@ async def _procesar_entrante(phone_number_id: str, msg: dict, contactos: list):
         except Exception as e:
             logger.error(f"[META] Error notificando área: {e}")
 
-        # Bot: solo Recepción y solo mensajes de texto/botón
-        if area_nombre != "Recepción" or tipo not in ("text", "button", "interactive"):
+        # Bot apagado por defecto. Los toques de botón de las plantillas llegan como mensaje normal.
+        if not BOT_RECEPCION_ACTIVO or area_nombre != "Recepción" or tipo not in ("text", "button", "interactive"):
             return
 
         estado = get_estado(from_number)

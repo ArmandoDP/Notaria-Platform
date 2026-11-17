@@ -24,16 +24,21 @@ def get_templates() -> dict:
     }
 
 
-# Plantilla equivalente en Meta (se busca por prefijo, las de Twilio traen sufijo _hx...)
+# Plantillas nuevas (Excel de Arturo): {{1}} = área, {{2}} = quien escribe
 PLANTILLAS_META = {
-    "bienvenida":              "notaria3_bienvenida",
-    "confirmacion_solicitud":  "notaria3_confirmacion",
-    "recordatorio_documentos": "notaria3_recordatorio",
-    "link_carga":              "notaria3_link_carga",
-    "reactivar":               "notaria3_reactivar",
-    "contacto_area":           "notaria3_contacto_area",
-    "atencion_cliente":        "notaria3_atencion_cliente",
+    "recordatorio_documentos": "recordatorio_2",
+    "reactivar":               "reactivar_2",
 }
+FIRMA_GENERICA = "el equipo de la notaría"
+
+# Las plantillas viejas que el CRM mandaba solo (confirmación, bienvenida, link de carga)
+# quedan APAGADAS. Para volver a prenderlas: ENVIOS_AUTOMATICOS_WA=true
+ENVIOS_AUTOMATICOS = os.getenv("ENVIOS_AUTOMATICOS_WA", "false").strip().lower() in ("1", "true", "si", "sí")
+
+
+def _apagado(tipo: str, telefono: str) -> bool:
+    logger.info(f"[WA] Envío automático '{tipo}' a {telefono} desactivado (ENVIOS_AUTOMATICOS_WA=false)")
+    return True
 
 
 def _get_client():
@@ -138,8 +143,11 @@ async def _enviar(
             except MetaError as e:
                 logger.error(f"[META] Error enviando texto libre: {e}")
                 return False
+        if template_key not in PLANTILLAS_META:
+            logger.info(f"[META] La plantilla '{template_key}' ya no se usa; no se envía")
+            return False
         try:
-            params = [variables[k] for k in sorted(variables, key=lambda x: int(x))]
+            params = [area["nombre"], FIRMA_GENERICA]
             wamid, texto, nombre_real = await enviar_plantilla(phone_id, telefono, PLANTILLAS_META[template_key], params)
             _registrar_en_chat(area, telefono, nombre, "template", texto, wamid, nombre_real)
             return True
@@ -170,6 +178,8 @@ async def send_wa_confirmacion(
     numero_ticket: str,
     area_nombre: str = None,
 ) -> bool:
+    if not ENVIOS_AUTOMATICOS:
+        return _apagado("confirmación", telefono)
     from datetime import datetime
     meses = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio",
              "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
@@ -207,6 +217,8 @@ async def send_wa_link_carga(
     link: str,
     area_nombre: str = None,
 ) -> bool:
+    if not ENVIOS_AUTOMATICOS:
+        return _apagado("link de carga", telefono)
     return await _enviar(
         telefono, nombre, "link_carga",
         {"1": nombre, "2": tramite, "3": numero_ticket, "4": link},
@@ -219,4 +231,6 @@ async def send_wa_bienvenida(
     nombre: str,
     area_nombre: str = None,
 ) -> bool:
+    if not ENVIOS_AUTOMATICOS:
+        return _apagado("bienvenida", telefono)
     return await _enviar(telefono, nombre, "bienvenida", {"1": nombre}, area_nombre)

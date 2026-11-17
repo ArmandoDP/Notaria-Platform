@@ -102,7 +102,7 @@ def actualizar_conversacion(
 
 
 def buscar_o_crear_conversacion(db, telefono_crm: str, area_id: str, nombre: str | None = None) -> dict | None:
-    r = db.table("conversaciones_wa").select("id, no_leidos, nombre").eq(
+    r = db.table("conversaciones_wa").select("id, no_leidos, nombre, ticket_id").eq(
         "telefono", telefono_crm
     ).eq("activa", True).eq("area_id", area_id).limit(1).execute()
     if r.data:
