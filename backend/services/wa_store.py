@@ -58,6 +58,11 @@ def subir_a_storage(db, conv_id: str, data: bytes, mime: str, nombre: str | None
         return None
 
 
+def descargar_de_storage(db, ruta: str) -> bytes:
+    """Regresa los bytes de un archivo del bucket privado."""
+    return db.storage.from_(BUCKET).download(ruta)
+
+
 def preview(tipo: str, contenido: str | None, media_nombre: str | None = None) -> str:
     contenido = (contenido or "").strip()
     if tipo in ("text", "button", "interactive", "template"):

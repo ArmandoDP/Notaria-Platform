@@ -17,8 +17,9 @@ from services.meta_service import (
 )
 from services.wa_store import (
     guardar_mensaje, actualizar_conversacion, subir_a_storage, preview,
-    buscar_o_crear_conversacion,
+    buscar_o_crear_conversacion, descargar_de_storage, extension,
 )
+import asyncio
 
 logger = logging.getLogger("meta_chat")
 
@@ -349,6 +350,99 @@ async def plantilla_ticket(datos: PlantillaTicket):
         "descripcion": f"WhatsApp enviado a {parte.get('nombre_completo') or telefono}: {datos.plantilla.replace('_2', '')}",
     }).execute()
     return {"ok": True, "telefono": telefono, "enviado_como": "texto" if tipo == "text" else "plantilla"}
+
+
+# ─── Reenviar mensajes (como en WhatsApp) ─────────────────────────────────────
+class Reenviar(BaseModel):
+    mensajes: list[str]
+    destinos: list[str]
+
+
+TIPOS_ARCHIVO = ("image", "video", "audio", "document", "sticker")
+MAX_DESTINOS = 5
+
+
+async def _reenviar_uno(db, conv: dict, m: dict, cache: dict):
+    """Envía una copia del mensaje m a la conversación conv. Los archivos se reutilizan del bucket."""
+    tipo = m.get("tipo") or "text"
+
+    if tipo in TIPOS_ARCHIVO:
+        ruta = m.get("media_url")
+        if not ruta:
+            raise MetaError("Ese archivo ya no está disponible para reenviar")
+        if ruta not in cache:
+            cache[ruta] = await asyncio.to_thread(descargar_de_storage, db, ruta)
+        data = cache[ruta]
+        mime = m.get("media_mime") or "application/octet-stream"
+        nombre = m.get("media_nombre") or f"archivo{extension(mime)}"
+        media_id = await subir_media(conv["phone_id"], data, mime, nombre)
+        contenido: dict = {"id": media_id}
+        if m.get("contenido") and tipo in ("image", "video", "document"):
+            contenido["caption"] = m["contenido"]
+        if tipo == "document":
+            contenido["filename"] = nombre
+        wamid = await enviar_mensaje(conv["phone_id"], conv["telefono"], tipo, contenido)
+        _registrar_saliente(
+            db, conv["id"], tipo, m.get("contenido") or "",
+            wa_message_id=wamid, media_url=ruta, media_mime=mime,
+            media_nombre=m.get("media_nombre"), media_tamano=m.get("media_tamano"), reenviado=True,
+        )
+        return
+
+    if tipo == "location" and m.get("ubicacion"):
+        u = m["ubicacion"]
+        wamid = await enviar_ubicacion(conv["phone_id"], conv["telefono"], u.get("lat"), u.get("lng"), u.get("nombre"), u.get("direccion"))
+        _registrar_saliente(db, conv["id"], "location", m.get("contenido") or "", wa_message_id=wamid, ubicacion=u, reenviado=True)
+        return
+
+    # Texto, plantillas, botones y contactos se reenvían como texto
+    texto = (m.get("contenido") or "").strip()
+    if not texto:
+        return
+    wamid = await enviar_texto(conv["phone_id"], conv["telefono"], texto)
+    _registrar_saliente(db, conv["id"], "text", texto, wa_message_id=wamid, reenviado=True)
+
+
+@router.post("/reenviar")
+async def reenviar(datos: Reenviar):
+    if not datos.mensajes:
+        raise HTTPException(400, "Selecciona al menos un mensaje")
+    if not datos.destinos:
+        raise HTTPException(400, "Elige al menos una conversación")
+    if len(datos.destinos) > MAX_DESTINOS:
+        raise HTTPException(400, f"Puedes reenviar a máximo {MAX_DESTINOS} conversaciones a la vez")
+
+    db = get_db()
+    mensajes = db.table("mensajes_wa").select("*").in_("id", datos.mensajes).execute().data or []
+    mensajes.sort(key=lambda x: x.get("created_at") or "")
+    if not mensajes:
+        raise HTTPException(404, "No se encontraron los mensajes")
+
+    cache: dict = {}
+    resultados = []
+    for destino in dict.fromkeys(datos.destinos):
+        try:
+            conv = _contexto(db, destino)
+        except HTTPException as e:
+            resultados.append({"conversacion_id": destino, "ok": False, "enviados": 0, "error": str(e.detail)})
+            continue
+        enviados, error = 0, None
+        for m in mensajes:
+            try:
+                await _reenviar_uno(db, conv, m, cache)
+                enviados += 1
+            except MetaVentanaExpirada:
+                error = "La ventana de 24 h está cerrada: primero envía una plantilla"
+                break
+            except MetaError as e:
+                error = str(e)
+                break
+            except Exception as e:
+                logger.exception(f"[META] Error reenviando {m.get('id')}: {e}")
+                error = "No se pudo reenviar"
+                break
+        resultados.append({"conversacion_id": destino, "ok": error is None, "enviados": enviados, "error": error})
+    return {"resultados": resultados}
 
 
 # ─── Marcar como leído ────────────────────────────────────────────────────────
